@@ -89,15 +89,18 @@ function Remove-PSSyncTestRoot
     }
 }
 
-Describe "PSSync Module" {
+Describe "PSSync Module" `
+{
 
-    It "Loads the PSSync command" {
+    It "Loads the PSSync command" `
+    {
         $Command = Get-Command PSSync -ErrorAction SilentlyContinue
 
         $Command | Should Not BeNullOrEmpty
     }
 
-    It "Copies a missing source file to the destination" {
+    It "Copies a missing source file to the destination" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -124,7 +127,8 @@ Describe "PSSync Module" {
     }
 
 
-    It "Preserves source creation and last-write timestamps when copying a new file" {
+    It "Preserves source creation and last-write timestamps when copying a new file" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -154,7 +158,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Preserves source creation and last-write timestamps when updating a file" {
+    It "Preserves source creation and last-write timestamps when updating a file" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -193,7 +198,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Leaves destination timestamps unchanged when no file transfer is needed" {
+    It "Leaves destination timestamps unchanged when no file transfer is needed" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -231,7 +237,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Updates an older destination file when the source is newer" {
+    It "Updates an older destination file when the source is newer" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -261,7 +268,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Leaves a newer destination file unchanged" {
+    It "Leaves a newer destination file unchanged" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -291,7 +299,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Leaves an extraneous destination file unchanged in normal mode" {
+    It "Leaves an extraneous destination file unchanged in normal mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -322,7 +331,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Deletes an extraneous destination file in Mirror mode" {
+    It "Deletes an extraneous destination file in Mirror mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -353,7 +363,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Deletes an extraneous file inside a destination subdirectory in Mirror mode" {
+    It "Deletes an extraneous file inside a destination subdirectory in Mirror mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -385,7 +396,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Deletes all empty extraneous parent directories in Mirror mode" {
+    It "Deletes all empty extraneous parent directories in Mirror mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -424,7 +436,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Reports changes without modifying files in WhatIf mode" {
+    It "Reports changes without modifying files in WhatIf mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -454,7 +467,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Reports creation without creating files in WhatIf mode when the destination is missing" {
+    It "Reports creation without creating files in WhatIf mode when the destination is missing" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -478,7 +492,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Creates nested source directories and copies their files" {
+    It "Creates nested source directories and copies their files" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -507,7 +522,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Updates a newer file in an existing nested directory" {
+    It "Updates a newer file in an existing nested directory" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -541,7 +557,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Handles multiple synchronization outcomes in one run" {
+    It "Handles multiple synchronization outcomes in one run" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -604,7 +621,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Rejects a source directory that does not exist" {
+    It "Rejects a source directory that does not exist" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "MissingSource"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -621,7 +639,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Rejects source and destination when they are the same directory" {
+    It "Rejects source and destination when they are the same directory" `
+    {
         $TestRoot = New-PSSyncTestRoot
 
         try
@@ -636,7 +655,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Rejects a destination located inside the source directory" {
+    It "Rejects a destination located inside the source directory" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $SourcePath "Destination"
@@ -655,7 +675,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Reports nested Mirror deletions without deleting them in WhatIf mode" {
+    It "Reports nested Mirror deletions without deleting them in WhatIf mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -689,7 +710,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Reports nested directory creation without creating it in WhatIf mode" {
+    It "Reports nested directory creation without creating it in WhatIf mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -716,7 +738,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Reports mixed synchronization outcomes without changing the destination in WhatIf mode" {
+    It "Reports mixed synchronization outcomes without changing the destination in WhatIf mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -769,7 +792,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Handles an empty source directory" {
+    It "Handles an empty source directory" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -793,7 +817,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Leaves destination files unchanged when the source is empty in normal mode" {
+    It "Leaves destination files unchanged when the source is empty in normal mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -817,7 +842,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Deletes destination files when the source is empty in Mirror mode" {
+    It "Deletes destination files when the source is empty in Mirror mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -839,7 +865,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Reports an error when a source file conflicts with a destination directory" {
+    It "Reports an error when a source file conflicts with a destination directory" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -867,7 +894,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Reports an error when a source directory conflicts with a destination file" {
+    It "Reports an error when a source directory conflicts with a destination file" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -895,7 +923,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Handles a destination path that is an existing file" {
+    It "Handles a destination path that is an existing file" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -921,7 +950,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Verifies a copied file against a known SHA-256 value" {
+    It "Verifies a copied file against a known SHA-256 value" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -961,7 +991,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Verifies an updated file against the expected contents" {
+    It "Verifies an updated file against the expected contents" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -991,7 +1022,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Runs the SHA-256 self-test before synchronization" {
+    It "Runs the SHA-256 self-test before synchronization" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -1014,7 +1046,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Does not modify the destination in WhatIf mode" {
+    It "Does not modify the destination in WhatIf mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -1037,7 +1070,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Keeps excluded destination items in Mirror mode without DeleteExcluded" {
+    It "Keeps excluded destination items in Mirror mode without DeleteExcluded" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -1063,7 +1097,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Deletes excluded destination files and directories with DeleteExcluded" {
+    It "Deletes excluded destination files and directories with DeleteExcluded" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -1105,7 +1140,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Reports excluded deletions without deleting them in WhatIf mode" {
+    It "Reports excluded deletions without deleting them in WhatIf mode" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -1134,7 +1170,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Rejects DeleteExcluded without Mirror" {
+    It "Rejects DeleteExcluded without Mirror" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -1153,7 +1190,8 @@ Describe "PSSync Module" {
         }
     }
 
-    It "Updates a hidden destination file" {
+    It "Updates a hidden destination file" `
+    {
         $TestRoot = New-PSSyncTestRoot
         $SourcePath = Join-Path $TestRoot "Source"
         $DestinationPath = Join-Path $TestRoot "Destination"
@@ -1177,6 +1215,69 @@ Describe "PSSync Module" {
 
             (Get-Content -LiteralPath $DestinationFilePath -Raw -Force).Trim() |
                 Should Be "NEW SOURCE CONTENT"
+        }
+        finally
+        {
+            Remove-PSSyncTestRoot $TestRoot
+        }
+    }
+
+    It "Deletes nothing when MaxDelete is exceeded but still copies" `
+    {
+        $TestRoot = New-PSSyncTestRoot
+        $SourcePath = Join-Path $TestRoot "Source"
+        $DestinationPath = Join-Path $TestRoot "Destination"
+
+        try
+        {
+            New-Item -ItemType Directory -Path $SourcePath -Force | Out-Null
+            New-Item -ItemType Directory -Path $DestinationPath -Force | Out-Null
+            Set-Content -Path (Join-Path $SourcePath "New.txt") -Value "NEW"
+            Set-Content -Path (Join-Path $DestinationPath "Old1.txt") -Value "OLD 1"
+            Set-Content -Path (Join-Path $DestinationPath "Old2.txt") -Value "OLD 2"
+            Set-Content -Path (Join-Path $DestinationPath "Old3.txt") -Value "OLD 3"
+
+            $Output = PSSync $SourcePath $DestinationPath -Mirror -MaxDelete 2 6>&1 |
+                ForEach-Object { [string]$_ }
+
+            Test-Path -LiteralPath (Join-Path $DestinationPath "Old1.txt") -PathType Leaf |
+                Should Be $true
+
+            Test-Path -LiteralPath (Join-Path $DestinationPath "Old3.txt") -PathType Leaf |
+                Should Be $true
+
+            Test-Path -LiteralPath (Join-Path $DestinationPath "New.txt") -PathType Leaf |
+                Should Be $true
+
+            (@($Output | Where-Object { $_ -match '^ERROR: Delete limit exceeded' }).Count -eq 1) |
+                Should Be $true
+        }
+        finally
+        {
+            Remove-PSSyncTestRoot $TestRoot
+        }
+    }
+
+    It "Deletes normally when MaxDelete is not exceeded" `
+    {
+        $TestRoot = New-PSSyncTestRoot
+        $SourcePath = Join-Path $TestRoot "Source"
+        $DestinationPath = Join-Path $TestRoot "Destination"
+
+        try
+        {
+            New-Item -ItemType Directory -Path $SourcePath -Force | Out-Null
+            New-Item -ItemType Directory -Path $DestinationPath -Force | Out-Null
+            Set-Content -Path (Join-Path $DestinationPath "Old1.txt") -Value "OLD 1"
+            Set-Content -Path (Join-Path $DestinationPath "Old2.txt") -Value "OLD 2"
+
+            PSSync $SourcePath $DestinationPath -Mirror -MaxDelete 2
+
+            Test-Path -LiteralPath (Join-Path $DestinationPath "Old1.txt") -PathType Leaf |
+                Should Be $false
+
+            Test-Path -LiteralPath (Join-Path $DestinationPath "Old2.txt") -PathType Leaf |
+                Should Be $false
         }
         finally
         {

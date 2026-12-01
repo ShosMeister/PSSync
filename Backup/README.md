@@ -144,6 +144,18 @@ The task passes the Nextcloud `Config` folder to every run. The action and worki
 
 The task runs only while the account that registered it is signed in (a locked screen is fine). It runs in your desktop session, so Outlook can be asked to close normally and the cloud sync client can upload the live log. No Windows password is stored with the task. If you are not signed in at the scheduled time, the run starts at your next sign-in. The task wakes the computer when supported and does not start a second copy while one is running. A PowerShell window is shown while it runs; closing it stops the backup.
 
+## Safety limits and alerts
+
+These are all off (0) unless you give them a value of 1 or more in `Backup.Settings.psd1`. The example file lists every setting at its off value, and its header block describes each setting and its range:
+
+| Setting | What it does |
+|---|---|
+| `MaxDeletes = 500` | If one job would delete more than this many files and folders from the NAS, it deletes **none** of them, still copies and updates, and the run is marked failed, so the failure email is sent. A large deletion is usually a mistake, such as a folder that was moved or emptied. When the deletion is intended, run once by hand with `.\Backup\Invoke-PSSyncBackup.ps1 -ConfigDirectory $ConfigRoot -IgnoreDeleteLimit`. A `-WhatIf` preview shows `Would Stop Deletions` when the limit would be hit. |
+| `DeleteAlertCount = 25` | When a run deletes this many items or more, an email lists them, even if the run succeeded, so a mistaken deletion can be restored from another copy in time. |
+| `MissedRunAlertDays = 3` | `Register-PSSyncBackupTask.ps1` also creates a check task, `<TaskName> Check`, that runs at noon and at each sign-in and emails a warning when no backup has succeeded for that many days. Each successful run records its time in `PSSyncBackup-LastSuccess.txt` beside the logs. Remove the setting and register again to remove the check task. |
+
+Only one email is sent per run: a failure email first, otherwise a deletion alert, otherwise the success summary (`Email.SendOn = 'Always'`).
+
 ## How a run behaves
 
 **Mirroring.** Each job uses `-Mirror`: files and folders on the NAS that no longer exist in the source are deleted. Only the configured destination folders are touched.

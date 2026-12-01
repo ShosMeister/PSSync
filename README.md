@@ -82,6 +82,13 @@ PSSync "C:\Source" "D:\Destination" -Mirror -ExcludeFrom .\exclusions.txt -Delet
 
 With `-WhatIf` each one is reported as `WOULD DELETE EXCLUDED:` (or `WOULD DELETE EXCLUDED DIRECTORY:`). Preview after any change to the exclusion file: a wrong pattern deletes that data from the destination.
 
+### Delete limit
+`-MaxDelete` is a safety limit for `-Mirror`, like rsync's `--max-delete`. If a run would delete more than that many files and directories (including `-DeleteExcluded` items), it deletes **none** of them, still copies and updates, and reports `ERROR: Delete limit exceeded`. With `-WhatIf` it reports `Would Stop Deletions`. Omit it, or use 0, for no limit.
+
+```powershell
+PSSync "C:\Source" "D:\Destination" -Mirror -MaxDelete 500
+```
+
 
 ## WhatIf
 Use '-WhatIf' to preview the synchronization without modifying the file system:
@@ -246,12 +253,23 @@ The project includes a Pester test suite covering the core synchronization behav
 - Source creation and last-write timestamp preservation for copied and updated files
 - Unchanged destination timestamp preservation
 
-Run the tests from the project directory with:
+A second suite, `Tests\Backup.Tests.ps1`, covers the nightly backup script's log retention, email setup check, deletion totals, last-run check and logging.
+
+Run the tests from the project directory in Windows PowerShell 5.1 with:
 
 '''powershell
-Remove-Module PSSync -ErrorAction SilentlyContinue
-Import-Module .\PSSync.psm1 -Force
+Import-Module Pester -RequiredVersion 3.4.0 -Force
 Invoke-Pester .\Tests\PSSync.Tests.ps1
+Invoke-Pester .\Tests\Backup.Tests.ps1
+'''
+
+
+## Publishing
+`Publish-PSSyncGallery.ps1` builds the PowerShell Gallery package from the files in this repository and publishes it. Raise `ModuleVersion` in `PSSync.psd1` first. Use `-WhatIf` to see the package without publishing. The script lists the files, asks you to type YES, and asks for the API key without displaying it; the key is not stored.
+
+'''powershell
+.\Publish-PSSyncGallery.ps1 -WhatIf
+.\Publish-PSSyncGallery.ps1
 '''
 
 

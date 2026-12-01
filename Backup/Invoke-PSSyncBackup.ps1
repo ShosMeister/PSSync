@@ -13,10 +13,13 @@
 #| - Closes classic Outlook so its PST files can be copied.                         |
 #| - Maps the NAS share with the saved NAS credential.                              |
 #| - Runs PSSync -Mirror for each job, with the exclusion file and, if set,         |
-#|   -DeleteExcluded.                                                               |
+#|   -DeleteExcluded and a MaxDeletes safety limit.                                 |
 #| - Deletes old logs by age and/or count.                                          |
-#| - Emails a report: on failure (with the log attached), or after every run if     |
+#| - Emails a report: on failure (with the log attached), when a run deletes        |
+#|   DeleteAlertCount or more items (with the list), or after every run if          |
 #|   Email.SendOn is Always.                                                        |
+#| - Records each successful run, so -CheckLastRun can warn by email when backups   |
+#|   stop.                                                                          |
 #|                                                                                  |
 #| What It Does Not Do:                                                             |
 #| - Does not image disks or use Volume Shadow Copy; files are copied one by one.   |
@@ -36,6 +39,10 @@
 #| Defaults to Config beside this script.                                           |
 #| -WhatIf           Preview: PSSync runs with -WhatIf, nothing on the NAS changes, |
 #| Outlook is not closed, no email is sent.                                         |
+#| -IgnoreDeleteLimit  Lift the MaxDeletes limit for this run only, to allow a      |
+#| large deletion you intended.                                                     |
+#| -CheckLastRun     Do not back up; email a warning if the last successful backup  |
+#| is older than MissedRunAlertDays (used by the check task).                       |
 #|                                                                                  |
 #| Outputs:                                                                         |
 #| Exit code 0 when every job succeeded, 1 when anything failed. The log            |
@@ -57,7 +64,9 @@
 #+----------------------------------------------------------------------------------+
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [string]$ConfigDirectory = (Join-Path $PSScriptRoot 'Config')
+    [string]$ConfigDirectory = (Join-Path $PSScriptRoot 'Config'),
+    [switch]$IgnoreDeleteLimit,
+    [switch]$CheckLastRun
 )
 
 Set-StrictMode -Version Latest
@@ -82,6 +91,8 @@ $TRANSFER_START_PATTERN = '^(?:COPYING|UPDATING|VERIFYING): .* \((\d+) bytes\)$'
 $VERBOSE_KEEP_PATTERN = '^(?:COPYING|UPDATING|VERIFYING|PROGRESS):'
 $SCAN_PROGRESS_PATTERN = '^PROGRESS: (?:Enumerated|Analyzed) '
 $SCAN_PROGRESS_SECONDS = 10
+$MAX_EMAIL_DELETED_LINES = 500
+$LAST_SUCCESS_FILE_NAME = 'PSSyncBackup-LastSuccess.txt'
 
 $ConfigRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ConfigDirectory)
 $LocalLogDirectory = Join-Path $PSScriptRoot 'Logs'
@@ -104,6 +115,8 @@ $HadFailure = $false
 $NasDriveName = 'PSSyncNAS'
 $NasDriveCreated = $false
 $DeleteExcludedEnabled = $false
+$MaxDeleteLimit = 0
+$DeletedItemLines = New-Object 'System.Collections.Generic.List[string]'
 
 #+----------------------------------------------------------------------------------+
 #| Get-ArchiveLogDirectory - Returns The Synced Log Folder                          |
@@ -550,7 +563,8 @@ function ConvertTo-BackupMessage
 #| Responsibilities:                                                                |
 #| - Checks the source and destination folders exist.                               |
 #| - Runs PSSync with -Mirror, -ChangesOnly, the exclusion file, -Verbose and, if   |
-#|   set, -DeleteExcluded.                                                          |
+#|   set, -DeleteExcluded and -MaxDelete.                                           |
+#| - Keeps every DELETED line for the deletion alert email.                         |
 #| - Logs each message as it arrives; thins scan progress to one line every 10      |
 #|   seconds and logs transfer lines only for large files.                          |
 #| - Reads the counts from PSSync's summary.                                        |
@@ -570,8 +584,8 @@ function ConvertTo-BackupMessage
 #| - Sets $script:HadFailure when the job fails.                                    |
 #|                                                                                  |
 #| Error Handling:                                                                  |
-#| A job fails if a folder is missing, PSSync reports errors, or PSSync ends        |
-#| without its summary. Other jobs still run.                                       |
+#| A job fails if a folder is missing, PSSync reports errors (including the delete  |
+#| limit being exceeded), or PSSync ends without its summary. Other jobs still run. |
 #+----------------------------------------------------------------------------------+
 function Invoke-BackupJob
 {
@@ -630,6 +644,7 @@ function Invoke-BackupJob
             ChangesOnly = $true
             ExcludeFrom = $script:ExclusionFilePath
             DeleteExcluded = $script:DeleteExcludedEnabled
+            MaxDelete = $script:MaxDeleteLimit
             Verbose = $true
             WhatIf = [bool]$PreviewMode
         }
@@ -686,6 +701,11 @@ function Invoke-BackupJob
                         return
                     }
                     $LastScanProgress = Get-Date
+                }
+
+                if (-not $PreviewMode -and $Message -cmatch '^DELETED')
+                {
+                    $script:DeletedItemLines.Add(('{0}: {1}' -f $Job.Name, $Message))
                 }
 
                 Write-BackupLog $Message
@@ -804,52 +824,100 @@ function Get-EmailSetupProblems
 }
 
 #+----------------------------------------------------------------------------------+
-#| Send-BackupEmail - Sends The Backup Report Email                                 |
+#| Get-RunDeletionCount - Totals The Deletions In A Run                             |
 #+----------------------------------------------------------------------------------+
 #| Purpose:                                                                         |
-#| Emails the result of a run.                                                      |
+#| Adds up everything the jobs deleted from the NAS, for the deletion alert.        |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| Results As Object[]                                                              |
+#| - One result per job (may be empty).                                             |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns DeletedFiles + DeletedDirectories + DeletedExcluded over all jobs.       |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None.                                                                          |
+#+----------------------------------------------------------------------------------+
+function Get-RunDeletionCount
+{
+    param(
+        [AllowEmptyCollection()][object[]]$Results = @()
+    )
+
+    $Total = 0
+    foreach ($Result in $Results)
+    {
+        $Total = $Total + [int]$Result.DeletedFiles + [int]$Result.DeletedDirectories + [int]$Result.DeletedExcluded
+    }
+    return $Total
+}
+
+#+----------------------------------------------------------------------------------+
+#| Send-BackupEmail - Sends A Backup Report Email                                   |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Emails the result of a run, or a warning that the backup has not run.            |
 #|                                                                                  |
 #| Responsibilities:                                                                |
-#| - Failure report: each job's counts, with the zipped log attached.               |
-#| - Success report (Email.SendOn = Always): each job's counts, no attachment.      |
+#| - Failure: each job's counts, with the zipped log attached.                      |
+#| - DeleteAlert: each job's counts and the list of deleted items (sent when a run  |
+#|   deletes at least DeleteAlertCount items).                                      |
+#| - Success: each job's counts (sent when Email.SendOn is Always).                 |
+#| - MissedRun: the time of the last successful backup (sent by -CheckLastRun).     |
 #| - Signs in to the SMTP server with the encrypted credential, using TLS.          |
 #|                                                                                  |
 #| Inputs:                                                                          |
 #| EmailSettings As Hashtable                                                       |
 #| - The Email section of the settings.                                             |
 #|                                                                                  |
+#| Kind As String                                                                   |
+#| - Failure, DeleteAlert, Success or MissedRun.                                    |
+#|                                                                                  |
 #| TranscriptPath As String                                                         |
-#| - This run's log file.                                                           |
+#| - This run's log file (may be empty for MissedRun).                              |
 #|                                                                                  |
 #| Results As Object[]                                                              |
 #| - One result per job (may be empty).                                             |
 #|                                                                                  |
-#| Succeeded As Switch                                                              |
-#| - Send the success report instead of the failure report.                         |
+#| DeletedLines As String[]                                                         |
+#| - The DELETED lines from the run, for DeleteAlert.                               |
+#|                                                                                  |
+#| Detail As String                                                                 |
+#| - Extra text placed under the opening line (used by MissedRun).                  |
 #|                                                                                  |
 #| Outputs:                                                                         |
 #| None.                                                                            |
 #|                                                                                  |
 #| State Changes:                                                                   |
-#| - Creates and deletes a temporary zip of the log in %TEMP% (failure report       |
-#|   only).                                                                         |
+#| - Creates and deletes a temporary zip of the log in %TEMP% (Failure only).       |
 #|                                                                                  |
 #| Error Handling:                                                                  |
 #| Throws if the email cannot be sent; the caller logs EMAIL FAILURE.               |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - At most MAX_EMAIL_DELETED_LINES deleted items are listed; the full list is in  |
+#|   the log.                                                                       |
 #+----------------------------------------------------------------------------------+
 function Send-BackupEmail
 {
     param(
         [Parameter(Mandatory = $true)][hashtable]$EmailSettings,
-        [Parameter(Mandatory = $true)][string]$TranscriptPath,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Results,
-        [switch]$Succeeded
+        [ValidateSet('Failure', 'DeleteAlert', 'Success', 'MissedRun')][string]$Kind = 'Failure',
+        [AllowEmptyString()][string]$TranscriptPath = '',
+        [AllowEmptyCollection()][object[]]$Results = @(),
+        [AllowEmptyCollection()][string[]]$DeletedLines = @(),
+        [AllowEmptyString()][string]$Detail = ''
     )
 
     $Smtp = $null
     $Message = $null
     $Attachment = $null
-    $ArchivePath = Join-Path $env:TEMP ((Split-Path -Leaf $TranscriptPath) + '.zip')
+    $ArchivePath = ''
+    if (-not [string]::IsNullOrWhiteSpace($TranscriptPath))
+    {
+        $ArchivePath = Join-Path $env:TEMP ((Split-Path -Leaf $TranscriptPath) + '.zip')
+    }
 
     try
     {
@@ -886,50 +954,86 @@ function Send-BackupEmail
             [void]$Message.To.Add($Recipient)
         }
 
-        if ($Succeeded)
+        $DeletedCount = Get-RunDeletionCount -Results $Results
+        switch ($Kind)
         {
-            $SubjectPrefix = [string]$EmailSettings.SuccessSubjectPrefix
-            if ([string]::IsNullOrWhiteSpace($SubjectPrefix))
+            'Failure'
             {
-                $SubjectPrefix = 'PSSync backup succeeded'
+                $SubjectPrefix = [string]$EmailSettings.SubjectPrefix
+                if ([string]::IsNullOrWhiteSpace($SubjectPrefix))
+                {
+                    $SubjectPrefix = 'PSSync backup FAILED'
+                }
+                $Opening = 'The scheduled PSSync backup reported a failure.'
             }
-            $Opening = 'The scheduled PSSync backup completed successfully.'
-        }
-        else
-        {
-            $SubjectPrefix = [string]$EmailSettings.SubjectPrefix
-            if ([string]::IsNullOrWhiteSpace($SubjectPrefix))
+            'DeleteAlert'
             {
-                $SubjectPrefix = 'PSSync backup FAILED'
+                $SubjectPrefix = 'PSSync backup deleted {0} items' -f $DeletedCount
+                $Opening = 'The scheduled PSSync backup completed, but deleted {0} files and folders from the NAS. If any of them were deleted by mistake, restore them from another copy before it is overwritten.' -f $DeletedCount
             }
-            $Opening = 'The scheduled PSSync backup reported a failure.'
+            'Success'
+            {
+                $SubjectPrefix = [string]$EmailSettings.SuccessSubjectPrefix
+                if ([string]::IsNullOrWhiteSpace($SubjectPrefix))
+                {
+                    $SubjectPrefix = 'PSSync backup succeeded'
+                }
+                $Opening = 'The scheduled PSSync backup completed successfully.'
+            }
+            'MissedRun'
+            {
+                $SubjectPrefix = 'PSSync backup has not run'
+                $Opening = 'The scheduled PSSync backup has not completed successfully within the expected time.'
+            }
         }
         $Message.Subject = '{0} - {1}' -f $SubjectPrefix, (Get-Date -Format 'yyyy-MM-dd HH:mm')
 
-        $ResultLines = foreach ($Result in $Results)
+        $Body = New-Object 'System.Collections.Generic.List[string]'
+        $Body.Add($Opening)
+        if (-not [string]::IsNullOrWhiteSpace($Detail))
         {
-            'Job: {0}; Status: {1}; Copied: {2}; Updated: {3}; Deleted files: {4}; Deleted directories: {5}; Deleted excluded: {6}; Errors: {7}; Deferred: {8}; Source: {9}; Destination: {10}' -f `
+            $Body.Add('')
+            $Body.Add($Detail)
+        }
+        if ($Results.Count -gt 0)
+        {
+            $Body.Add('')
+        }
+        foreach ($Result in $Results)
+        {
+            $Body.Add(('Job: {0}; Status: {1}; Copied: {2}; Updated: {3}; Deleted files: {4}; Deleted directories: {5}; Deleted excluded: {6}; Errors: {7}; Deferred: {8}; Source: {9}; Destination: {10}' -f `
                 $Result.Name, $Result.Status, $Result.Copied, $Result.Updated, $Result.DeletedFiles, `
-                $Result.DeletedDirectories, $Result.DeletedExcluded, $Result.Errors, $Result.DeferredFiles, $Result.Source, $Result.Destination
+                $Result.DeletedDirectories, $Result.DeletedExcluded, $Result.Errors, $Result.DeferredFiles, $Result.Source, $Result.Destination))
         }
-
-        if ($Succeeded)
+        if ($Kind -eq 'DeleteAlert' -and $DeletedLines.Count -gt 0)
         {
-            $LogLine = "Log: $TranscriptPath"
+            $Body.Add('')
+            $Body.Add('Deleted:')
+            $ListedCount = [Math]::Min($DeletedLines.Count, $script:MAX_EMAIL_DELETED_LINES)
+            for ($lp = 0; $lp -lt $ListedCount; $lp = $lp + 1)
+            {
+                $Body.Add($DeletedLines[$lp])
+            }
+            if ($DeletedLines.Count -gt $ListedCount)
+            {
+                $Body.Add(('... and {0} more; see the log.' -f ($DeletedLines.Count - $ListedCount)))
+            }
         }
-        else
+        if (-not [string]::IsNullOrWhiteSpace($TranscriptPath))
         {
-            $LogLine = "Full log attached: $TranscriptPath"
+            $Body.Add('')
+            if ($Kind -eq 'Failure')
+            {
+                $Body.Add("Full log attached: $TranscriptPath")
+            }
+            else
+            {
+                $Body.Add("Log: $TranscriptPath")
+            }
         }
-        $Message.Body = @(
-            $Opening
-            ''
-            $ResultLines
-            ''
-            $LogLine
-        ) -join [Environment]::NewLine
+        $Message.Body = $Body -join [Environment]::NewLine
 
-        if (-not $Succeeded)
+        if ($Kind -eq 'Failure' -and -not [string]::IsNullOrWhiteSpace($TranscriptPath))
         {
             $AttachmentPath = $TranscriptPath
             try
@@ -958,11 +1062,175 @@ function Send-BackupEmail
         {
             $Smtp.Dispose()
         }
-        if (Test-Path -LiteralPath $ArchivePath)
+        if (-not [string]::IsNullOrWhiteSpace($ArchivePath) -and (Test-Path -LiteralPath $ArchivePath))
         {
             Remove-Item -LiteralPath $ArchivePath -Force -ErrorAction SilentlyContinue
         }
     }
+}
+
+#+----------------------------------------------------------------------------------+
+#| Get-LastSuccessFile - Returns The Last-Success Marker Path                       |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Works out where the "last successful backup" marker file lives.                  |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| None.                                                                            |
+#| - Uses $script:Settings (the synced log folder) and $script:LocalLogDirectory.   |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns the full path of PSSyncBackup-LastSuccess.txt in the synced log folder,  |
+#| or in the local Logs folder when no synced folder is configured.                 |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None.                                                                          |
+#|                                                                                  |
+#| Design Notes:                                                                    |
+#| Keeping the marker beside the logs means it syncs with them and is never removed |
+#| by log retention (it does not end in .log).                                      |
+#+----------------------------------------------------------------------------------+
+function Get-LastSuccessFile
+{
+    $Directory = Get-ArchiveLogDirectory
+    if ([string]::IsNullOrWhiteSpace($Directory))
+    {
+        $Directory = $script:LocalLogDirectory
+    }
+    return (Join-Path $Directory $script:LAST_SUCCESS_FILE_NAME)
+}
+
+#+----------------------------------------------------------------------------------+
+#| Write-LastSuccessMarker - Records A Successful Backup                            |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Writes the time of this successful live run to the last-success marker file.     |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| Path As String                                                                   |
+#| - The marker file (from Get-LastSuccessFile).                                    |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| None.                                                                            |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Creates or replaces the marker file with one line: the time in ISO 8601        |
+#|   format.                                                                        |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| Throws if the file cannot be written; the caller logs a warning.                 |
+#+----------------------------------------------------------------------------------+
+function Write-LastSuccessMarker
+{
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    New-Item -ItemType Directory -Path (Split-Path -Parent $Path) -Force -ErrorAction Stop | Out-Null
+    Set-Content -LiteralPath $Path -Value (Get-Date).ToString('o') -Encoding ASCII -ErrorAction Stop
+}
+
+#+----------------------------------------------------------------------------------+
+#| Get-LastSuccessTime - Reads The Last-Success Marker                              |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Returns when the backup last completed successfully.                             |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| Path As String                                                                   |
+#| - The marker file (from Get-LastSuccessFile).                                    |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns the time as a DateTime, or $null when the marker is missing or           |
+#| unreadable.                                                                      |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None.                                                                          |
+#+----------------------------------------------------------------------------------+
+function Get-LastSuccessTime
+{
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf))
+    {
+        return $null
+    }
+
+    $Text = [string](Get-Content -LiteralPath $Path -TotalCount 1 -ErrorAction SilentlyContinue)
+    $Parsed = [datetime]::MinValue
+    if ([datetime]::TryParse($Text.Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$Parsed))
+    {
+        return $Parsed
+    }
+    return $null
+}
+
+#+----------------------------------------------------------------------------------+
+#| Invoke-LastRunCheck - Emails If The Backup Has Not Run                           |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Run with -CheckLastRun by the separate check task. Emails a warning when the     |
+#| last successful backup is older than MissedRunAlertDays.                         |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Reads the settings and the last-success marker.                                |
+#| - Sends a MissedRun email when the marker is missing or too old.                 |
+#| - Writes one status line to the console; writes no log file.                     |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| None.                                                                            |
+#| - Uses $script:Settings (MissedRunAlertDays and Email).                          |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns 0 when the backup is current or the check is turned off, 1 when a        |
+#| warning was sent or could not be sent.                                           |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None, apart from the email.                                                    |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Like the backup task, the check task only runs while you are signed in, so a   |
+#|   week away from the PC is reported at the next sign-in.                         |
+#+----------------------------------------------------------------------------------+
+function Invoke-LastRunCheck
+{
+    if (-not $script:Settings.ContainsKey('MissedRunAlertDays') -or [int]$script:Settings.MissedRunAlertDays -lt 1)
+    {
+        Write-Host 'MissedRunAlertDays is not set; the last-run check is turned off.'
+        return 0
+    }
+
+    $AlertDays = [int]$script:Settings.MissedRunAlertDays
+    $MarkerPath = Get-LastSuccessFile
+    $LastSuccess = Get-LastSuccessTime -Path $MarkerPath
+    if ($null -ne $LastSuccess -and $LastSuccess -gt (Get-Date).AddDays(-$AlertDays))
+    {
+        Write-Host ('Last successful backup: {0:yyyy-MM-dd HH:mm}. Within {1} days; no email sent.' -f $LastSuccess, $AlertDays)
+        return 0
+    }
+
+    if ($null -eq $LastSuccess)
+    {
+        $Detail = 'No record of a successful backup was found ({0}).' -f $MarkerPath
+    }
+    else
+    {
+        $Detail = 'The last successful backup finished {0:yyyy-MM-dd HH:mm}, more than {1} days ago.' -f $LastSuccess, $AlertDays
+    }
+    Write-Host $Detail
+
+    try
+    {
+        Send-BackupEmail -EmailSettings $script:Settings.Email -Kind 'MissedRun' -Detail $Detail
+        Write-Host 'Warning email sent.'
+    }
+    catch
+    {
+        Write-Host ('EMAIL FAILURE: {0}' -f $_.Exception.Message)
+    }
+    return 1
 }
 
 #+----------------------------------------------------------------------------------+
@@ -1054,6 +1322,22 @@ function Close-OutlookClassic
 }
 
 #+----------------------------------------------------------------------------------+
+#| -CheckLastRun: run by the separate check task. Loads the settings, checks when   |
+#| the backup last succeeded, emails a warning if that is too long ago, and exits   |
+#| without running a backup.                                                        |
+#+----------------------------------------------------------------------------------+
+if ($CheckLastRun)
+{
+    if (-not (Test-Path -LiteralPath $SettingsPath -PathType Leaf))
+    {
+        Write-Host "Settings file is missing: $SettingsPath"
+        exit 1
+    }
+    $Settings = Import-PowerShellDataFile -Path $SettingsPath
+    exit (Invoke-LastRunCheck)
+}
+
+#+----------------------------------------------------------------------------------+
 #| Main Body - Runs The Backup                                                      |
 #+----------------------------------------------------------------------------------+
 #| Purpose:                                                                         |
@@ -1076,22 +1360,35 @@ try
     $NextcloudArchiveRoot = [string]$Settings.NextcloudArchiveRoot
 
     Write-BackupLog 'PSSync Windows backup started.'
-    Write-BackupLog ('Run mode: {0}' -f $(if ($Preview) { 'Preview (WhatIf)' } else { 'Live' }))
+    $RunMode = 'Live'
+    if ($Preview)
+    {
+        $RunMode = 'Preview (WhatIf)'
+    }
+    Write-BackupLog ('Run mode: {0}' -f $RunMode)
     Write-BackupLog ('Windows task account: {0}\{1}' -f $env:USERDOMAIN, $env:USERNAME)
     Write-BackupLog ('NAS share root: {0}' -f $Settings.NasShareRoot)
     Write-BackupLog ('PSSync module: {0}' -f (Resolve-Path -LiteralPath $PSSyncModulePath).Path)
 
-    $ExclusionFileName = if ($Settings.ContainsKey('ExclusionFile')) { [string]$Settings.ExclusionFile } else { '' }
-    if ([string]::IsNullOrWhiteSpace($ExclusionFileName)) {
+    $ExclusionFileName = ''
+    if ($Settings.ContainsKey('ExclusionFile'))
+    {
+        $ExclusionFileName = [string]$Settings.ExclusionFile
+    }
+    if ([string]::IsNullOrWhiteSpace($ExclusionFileName))
+    {
         $script:ExclusionFilePath = $DefaultExclusionFilePath
     }
-    elseif ([System.IO.Path]::IsPathRooted($ExclusionFileName)) {
+    elseif ([System.IO.Path]::IsPathRooted($ExclusionFileName))
+    {
         $script:ExclusionFilePath = $ExclusionFileName
     }
-    else {
+    else
+    {
         $script:ExclusionFilePath = Join-Path $PSScriptRoot $ExclusionFileName
     }
-    if (-not (Test-Path -LiteralPath $script:ExclusionFilePath -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $script:ExclusionFilePath -PathType Leaf))
+    {
         throw "PSSync exclusion file is missing: $script:ExclusionFilePath"
     }
     Write-BackupLog ('Exclusion file: {0}' -f $script:ExclusionFilePath)
@@ -1099,10 +1396,42 @@ try
     $script:DeleteExcludedEnabled = $Settings.ContainsKey('DeleteExcluded') -and [bool]$Settings.DeleteExcluded
     Write-BackupLog ('Delete excluded items from the NAS: {0}' -f $script:DeleteExcludedEnabled)
 
+    #+----------------------------------------------------------------------------------+
+    #| MaxDeletes: no job may delete more than this many items in one run (PSSync       |
+    #| -MaxDelete). Run once by hand with -IgnoreDeleteLimit to allow a large, intended |
+    #| deletion.                                                                        |
+    #+----------------------------------------------------------------------------------+
+    if ($Settings.ContainsKey('MaxDeletes') -and [int]$Settings.MaxDeletes -gt 0)
+    {
+        $script:MaxDeleteLimit = [int]$Settings.MaxDeletes
+    }
+    if ($IgnoreDeleteLimit)
+    {
+        $script:MaxDeleteLimit = 0
+        Write-BackupLog 'Delete limit: ignored for this run (-IgnoreDeleteLimit).'
+    }
+    elseif ($script:MaxDeleteLimit -gt 0)
+    {
+        Write-BackupLog ('Delete limit: {0} items per job (MaxDeletes).' -f $script:MaxDeleteLimit)
+    }
+    else
+    {
+        Write-BackupLog 'Delete limit: none.'
+    }
+    if ($Settings.ContainsKey('DeleteAlertCount') -and [int]$Settings.DeleteAlertCount -gt 0)
+    {
+        Write-BackupLog ('Deletion alert email: when a run deletes {0} or more items (DeleteAlertCount).' -f [int]$Settings.DeleteAlertCount)
+    }
+
     $EmailProblems = @(Get-EmailSetupProblems -EmailSettings $Settings['Email'] -ConfigRoot $ConfigRoot)
     if ($EmailProblems.Count -eq 0)
     {
-        Write-BackupLog ('Email: set up, to {0}; sends on: {1}' -f $Settings.Email.To, $(if ([string]$Settings.Email['SendOn'] -eq 'Always') { 'every run (Always)' } else { 'failures only (Failure)' }))
+        $SendOnText = 'failures only (Failure)'
+        if ([string]$Settings.Email['SendOn'] -eq 'Always')
+        {
+            $SendOnText = 'every run (Always)'
+        }
+        Write-BackupLog ('Email: set up, to {0}; sends on: {1}' -f $Settings.Email.To, $SendOnText)
     }
     else
     {
@@ -1112,24 +1441,29 @@ try
     Import-Module -Name $PSSyncModulePath -Force -ErrorAction Stop
 
     $NasCredentialName = [string]$Settings.NasCredentialFile
-    if ([string]::IsNullOrWhiteSpace($NasCredentialName)) {
+    if ([string]::IsNullOrWhiteSpace($NasCredentialName))
+    {
         $NasCredentialPath = $DefaultNasCredentialPath
     }
-    elseif ([System.IO.Path]::IsPathRooted($NasCredentialName)) {
+    elseif ([System.IO.Path]::IsPathRooted($NasCredentialName))
+    {
         $NasCredentialPath = $NasCredentialName
     }
-    else {
+    else
+    {
         $NasCredentialPath = Join-Path $ConfigRoot $NasCredentialName
     }
 
-    if (-not (Test-Path -LiteralPath $NasCredentialPath -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $NasCredentialPath -PathType Leaf))
+    {
         throw "Encrypted NAS credential file is missing: $NasCredentialPath"
     }
 
     $NasCredential = Import-Clixml -LiteralPath $NasCredentialPath
     Write-BackupLog ('Using encrypted NAS credential for account: {0}' -f $NasCredential.UserName)
 
-    if (Get-PSDrive -Name $NasDriveName -ErrorAction SilentlyContinue) {
+    if (Get-PSDrive -Name $NasDriveName -ErrorAction SilentlyContinue)
+    {
         Remove-PSDrive -Name $NasDriveName -Force -ErrorAction Stop
     }
 
@@ -1142,11 +1476,13 @@ try
         Close-OutlookClassic -PreviewMode:$Preview
     }
 
-    foreach ($Job in $Settings.Jobs) {
+    foreach ($Job in $Settings.Jobs)
+    {
         Invoke-BackupJob -Job $Job -PreviewMode:$Preview
     }
 
-    if ($TaskResults.Count -ne $Settings.Jobs.Count) {
+    if ($TaskResults.Count -ne $Settings.Jobs.Count)
+    {
         $HadFailure = $true
         Write-BackupLog 'RUN FAILURE: One or more configured backup jobs did not produce a result.'
     }
@@ -1181,9 +1517,9 @@ finally
         $RetentionDays = [Math]::Max(1, [int]$Settings.LogRetentionDays)
     }
     $LogsToKeep = 0
-    if ($null -ne $Settings -and $Settings.ContainsKey('LogsToKeep'))
+    if ($null -ne $Settings -and $Settings.ContainsKey('LogsToKeep') -and [int]$Settings.LogsToKeep -gt 0)
     {
-        $LogsToKeep = [Math]::Max(1, [int]$Settings.LogsToKeep)
+        $LogsToKeep = [int]$Settings.LogsToKeep
     }
     Remove-OldBackupLogs -Directory (Get-ArchiveLogDirectory) -RetentionDays $RetentionDays -LogsToKeep $LogsToKeep
     Remove-OldBackupLogs -Directory $LocalLogDirectory -RetentionDays $RetentionDays -LogsToKeep $LogsToKeep
@@ -1194,32 +1530,58 @@ finally
     }
 
     #+----------------------------------------------------------------------------------+
-    #| Email.SendOn: 'Failure' (the default) emails only when a live run fails, with    |
-    #| the log attached. 'Always' also sends a summary after every successful live run. |
-    #| Preview (-WhatIf) runs never email.                                              |
+    #| Last-success marker: written after every successful live run, for -CheckLastRun. |
     #+----------------------------------------------------------------------------------+
-    $SendOn = 'Failure'
-    if ($null -ne $Settings -and $null -ne $Settings['Email'] -and -not [string]::IsNullOrWhiteSpace([string]$Settings.Email['SendOn']))
+    if (-not $Preview -and -not $HadFailure -and $null -ne $Settings)
+    {
+        try
+        {
+            Write-LastSuccessMarker -Path (Get-LastSuccessFile)
+        }
+        catch
+        {
+            Write-BackupLog ('WARNING: Could not write the last-success marker: {0}' -f $_.Exception.Message)
+        }
+    }
+
+    #+----------------------------------------------------------------------------------+
+    #| Which email to send (only one per run; preview runs never email):                |
+    #| - Failure: any live run failure, with the log attached.                          |
+    #| - DeleteAlert: otherwise, when the run deleted DeleteAlertCount or more items.   |
+    #| - Success: otherwise, when Email.SendOn is 'Always'.                             |
+    #+----------------------------------------------------------------------------------+
+    $EmailKind = ''
+    if ($null -ne $Settings -and $null -ne $Settings['Email'] -and -not $Preview -and $null -ne $LogPath)
     {
         $SendOn = [string]$Settings.Email['SendOn']
-    }
-    $SendNow = (-not $Preview) -and ($null -ne $LogPath) -and ($HadFailure -or $SendOn -eq 'Always')
+        $DeleteAlertCount = 0
+        if ($Settings.ContainsKey('DeleteAlertCount'))
+        {
+            $DeleteAlertCount = [int]$Settings.DeleteAlertCount
+        }
+        $RunDeletionCount = Get-RunDeletionCount -Results $TaskResults.ToArray()
 
-    if ($SendNow)
+        if ($HadFailure)
+        {
+            $EmailKind = 'Failure'
+        }
+        elseif ($DeleteAlertCount -gt 0 -and $RunDeletionCount -ge $DeleteAlertCount)
+        {
+            $EmailKind = 'DeleteAlert'
+        }
+        elseif ($SendOn -eq 'Always')
+        {
+            $EmailKind = 'Success'
+        }
+    }
+
+    if ($EmailKind -ne '')
     {
         Save-BackupLog
         try
         {
-            if ($HadFailure)
-            {
-                Send-BackupEmail -EmailSettings $Settings.Email -TranscriptPath $LogPath -Results $TaskResults.ToArray()
-                Write-BackupLog 'Failure email sent with the full log attached.'
-            }
-            else
-            {
-                Send-BackupEmail -EmailSettings $Settings.Email -TranscriptPath $LogPath -Results $TaskResults.ToArray() -Succeeded
-                Write-BackupLog 'Success summary email sent.'
-            }
+            Send-BackupEmail -EmailSettings $Settings.Email -Kind $EmailKind -TranscriptPath $LogPath -Results $TaskResults.ToArray() -DeletedLines $DeletedItemLines.ToArray()
+            Write-BackupLog ('{0} email sent.' -f $EmailKind)
         }
         catch
         {

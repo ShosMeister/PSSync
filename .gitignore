@@ -377,4 +377,3 @@ Backup/Logs/
 # The Visual Studio "Backup*/" rule above would also hide the backup scripts
 # that are part of this project; keep them tracked.
 !/Backup/
-!/Gallery/PSSync/Backup/

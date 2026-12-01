@@ -20,6 +20,8 @@
 #| - With -Mirror, deletes destination-only files and directories, deepest first.   |
 #| - With -DeleteExcluded (requires -Mirror), also deletes destination items that   |
 #|   match an exclusion pattern.                                                    |
+#| - With -MaxDelete, refuses to delete anything when a run would delete more than  |
+#|   the limit.                                                                     |
 #| - Supports -WhatIf previews and -ChangesOnly output, and reports a final         |
 #|   summary.                                                                       |
 #| - With -Verbose, writes COPYING, PROGRESS and VERIFYING lines for each transfer. |
@@ -206,13 +208,25 @@ function Test-PSSyncExcludedPath
     foreach ($RawPattern in $Patterns)
     {
         $Pattern = ([string]$RawPattern).Trim().Replace('\', '/')
-        if ([string]::IsNullOrWhiteSpace($Pattern) -or $Pattern.StartsWith('#')) { continue }
+        if ([string]::IsNullOrWhiteSpace($Pattern) -or $Pattern.StartsWith('#'))
+        {
+            continue
+        }
 
         $RootAnchored = $Pattern.StartsWith('/')
-        if ($RootAnchored) { $Pattern = $Pattern.Substring(1) }
+        if ($RootAnchored)
+        {
+            $Pattern = $Pattern.Substring(1)
+        }
         $DirectoryOnly = $Pattern.EndsWith('/')
-        if ($DirectoryOnly) { $Pattern = $Pattern.TrimEnd('/') }
-        if ([string]::IsNullOrWhiteSpace($Pattern)) { continue }
+        if ($DirectoryOnly)
+        {
+            $Pattern = $Pattern.TrimEnd('/')
+        }
+        if ([string]::IsNullOrWhiteSpace($Pattern))
+        {
+            continue
+        }
 
         $HasSlash = $Pattern.Contains('/')
         $GlobRegex = ConvertTo-PSSyncGlobRegex -Pattern $Pattern
@@ -225,8 +239,14 @@ function Test-PSSyncExcludedPath
                 if ([System.Text.RegularExpressions.Regex]::IsMatch($PathParts[$lp], ('^' + $GlobRegex + '$'), $RegexOptions))
                 {
                     $IsMatchedPartDirectory = ($lp -lt ($PathParts.Count - 1)) -or $IsDirectory
-                    if ($DirectoryOnly -and -not $IsMatchedPartDirectory) { continue }
-                    if ($IsMatchedPartDirectory -or $lp -eq ($PathParts.Count - 1)) { return $true }
+                    if ($DirectoryOnly -and -not $IsMatchedPartDirectory)
+                    {
+                        continue
+                    }
+                    if ($IsMatchedPartDirectory -or $lp -eq ($PathParts.Count - 1))
+                    {
+                        return $true
+                    }
                 }
             }
             continue
@@ -238,7 +258,11 @@ function Test-PSSyncExcludedPath
             $CandidatePaths = $CandidatePaths + ($NormalizedPath + '/')
         }
 
-        $Suffix = if ($DirectoryOnly) { '(?:/.*)?' } else { '' }
+        $Suffix = ''
+        if ($DirectoryOnly)
+        {
+            $Suffix = '(?:/.*)?'
+        }
         foreach ($CandidatePath in $CandidatePaths)
         {
             if ([System.Text.RegularExpressions.Regex]::IsMatch($CandidatePath, ('^' + $GlobRegex + $Suffix + '$'), $RegexOptions))
@@ -771,6 +795,10 @@ function Copy-PSSyncFile
 #| DeleteExcluded As Switch                                                         |
 #| - With -Mirror, also delete destination items that match an exclusion.           |
 #|                                                                                  |
+#| MaxDelete As Integer                                                             |
+#| - Safety limit: if more than this many items would be deleted, delete none and   |
+#|   report an error. 0 means no limit.                                             |
+#|                                                                                  |
 #| ChangesOnly As Switch                                                            |
 #| - Do not list unchanged files.                                                   |
 #|                                                                                  |
@@ -795,7 +823,8 @@ function Copy-PSSyncFile
 #| Error Handling:                                                                  |
 #| Validation errors and unreadable directories stop the run before any change.     |
 #| Individual file failures are reported, counted in Errors, and the run continues. |
-#| Temporary failures are counted as deferred.                                      |
+#| Temporary failures are counted as deferred. Exceeding -MaxDelete skips all       |
+#| deletions and counts as one error.                                               |
 #|                                                                                  |
 #| Limitations:                                                                     |
 #| - Decides what to copy by LastWriteTimeUtc only.                                 |
@@ -837,6 +866,11 @@ function PSSync
     # destination enumeration. Excluded destination content is preserved in Mirror mode
     # unless -DeleteExcluded is also given.
     #
+    # .PARAMETER MaxDelete
+    # Safety limit for -Mirror. If the run would delete more than this many files and
+    # directories (including -DeleteExcluded items), nothing is deleted, an error is
+    # reported, and copies and updates still go ahead. 0 or omitted means no limit.
+    #
     # .PARAMETER DeleteExcluded
     # Requires -Mirror. Deletes destination files and directories that match an
     # exclusion pattern (excluded directories are deleted with their contents),
@@ -877,7 +911,10 @@ function PSSync
         [string]$ExcludeFrom,
 
         [Parameter()]
-        [switch]$DeleteExcluded
+        [switch]$DeleteExcluded,
+
+        [Parameter()]
+        [int]$MaxDelete = 0
 
     )
 
@@ -908,9 +945,17 @@ function PSSync
         throw "-DeleteExcluded can only be used together with -Mirror."
     }
 
+    if ($MaxDelete -lt 0)
+    {
+        throw "-MaxDelete cannot be negative."
+    }
+
     $SourceExists = Test-Path -LiteralPath $SourcePath -PathType Container
 
-    if (-not $SourceExists) {    throw "The source directory does not exist: $SourcePath"    }
+    if (-not $SourceExists)
+    {
+        throw "The source directory does not exist: $SourcePath"
+    }
 
     $SourcePathWithSeparator = $SourcePath.TrimEnd('\') + '\'
 
@@ -1234,6 +1279,20 @@ function PSSync
     }
 
     Write-Progress -Activity "PSSync" -Status "Analysis complete." -PercentComplete 100
+
+    #+----------------------------------------------------------------------------------+
+    #| -MaxDelete safety limit: count everything -Mirror would delete. If that is more  |
+    #| than the limit, no deletions are made at all (copies and updates still are), and |
+    #| the run reports an error so the caller knows to look. A large deletion is usually |
+    #| a mistake upstream, such as a folder that was moved, emptied, or not mounted.    |
+    #+----------------------------------------------------------------------------------+
+    $PlannedDeleteCount = 0
+    if ($Mirror)
+    {
+        $PlannedDeleteCount = $FilesToDelete.Count + $DirectoriesToDelete.Count + $ExcludedToDelete.Count
+    }
+    $DeleteLimitExceeded = ($MaxDelete -gt 0) -and ($PlannedDeleteCount -gt $MaxDelete)
+    $DeleteLimitMessage = "Delete limit exceeded: this run would delete $PlannedDeleteCount files and directories; the limit (-MaxDelete) is $MaxDelete. No files or directories were deleted."
     Start-Sleep -Milliseconds 100
     Write-Progress -Activity "PSSync" -Completed
 
@@ -1311,6 +1370,10 @@ function PSSync
         Write-Host "Would Delete Files:     $WouldDeleteFileCount"
         Write-Host "Would Delete Dirs:      $WouldDeleteDirectoryCount"
         Write-Host "Would Delete Excluded:  $WouldDeleteExcludedCount"
+        if ($DeleteLimitExceeded)
+        {
+            Write-Host "Would Stop Deletions:   $PlannedDeleteCount planned, limit $MaxDelete"
+        }
         Write-Host "Would Create Dirs:      $WouldCreateDirectoryCount"
         Write-Host "Would Defer Transient:  $DeferredFileCount"
         Write-Host "Excluded Items:         $ExcludedCount"
@@ -1487,7 +1550,12 @@ function PSSync
     #+----------------------------------------------------------------------------------+
     #| Mirror File Deletion                                                             |
     #+----------------------------------------------------------------------------------+
-    if ($Mirror)
+    if ($Mirror -and $DeleteLimitExceeded)
+    {
+        $ErrorCount = $ErrorCount + 1
+        Write-Host "ERROR: $DeleteLimitMessage"
+    }
+    elseif ($Mirror)
     {
         #+----------------------------------------------------------------------------------+
         #| -DeleteExcluded: remove excluded destination items first, so a destination-only  |
