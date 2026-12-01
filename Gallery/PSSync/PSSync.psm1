@@ -800,63 +800,66 @@ function Copy-PSSyncFile
 #| Limitations:                                                                     |
 #| - Decides what to copy by LastWriteTimeUtc only.                                 |
 #| - See the module header for further restrictions.                                |
+#|                                                                                  |
+#| Design Notes:                                                                    |
+#| The # lines just inside the function are the help shown by Get-Help PSSync.      |
+#| They are plain # lines, not a box, because Get-Help only recognizes its          |
+#| .SYNOPSIS / .PARAMETER keywords at the start of a comment line.                  |
 #+----------------------------------------------------------------------------------+
 function PSSync
 {
-    <#
-    .SYNOPSIS
-    Synchronizes files and directories from a source directory to a destination directory.
-
-    .DESCRIPTION
-    PSSync synchronizes missing and newer source files to a destination directory.
-    It can optionally remove destination-only files and directories with -Mirror.
-
-    PSSync uses LastWriteTimeUtc to determine whether an existing destination file
-    needs to be transferred. Files that are copied or updated are verified using
-    SHA-256 after transfer. Successful transfers also preserve the source
-    CreationTimeUtc and LastWriteTimeUtc values at the destination.
-
-    .PARAMETER Source
-    The source directory to synchronize.
-
-    .PARAMETER Destination
-    The destination directory to synchronize.
-
-    .PARAMETER Mirror
-    Removes destination-only files and directories.
-
-    .PARAMETER ChangesOnly
-    Suppresses per-item messages for files that require no action.
-
-    .PARAMETER ExcludeFrom
-    Text file containing glob patterns for paths excluded from source and
-    destination enumeration. Excluded destination content is preserved in Mirror mode
-    unless -DeleteExcluded is also given.
-
-    .PARAMETER DeleteExcluded
-    Requires -Mirror. Deletes destination files and directories that match an
-    exclusion pattern (excluded directories are deleted with their contents),
-    like rsync's --delete-excluded. Use -WhatIf first to see what would be deleted.
-
-    .EXAMPLE
-    PSSync "C:\Source" "D:\Destination"
-
-    .EXAMPLE
-    PSSync "C:\Source" "D:\Destination" -Mirror
-
-    .EXAMPLE
-    PSSync "C:\Source" "D:\Destination" -Mirror -WhatIf
-
-    .EXAMPLE
-    PSSync "C:\Source" "D:\Destination" -ChangesOnly
-
-    .EXAMPLE
-    PSSync "C:\Source" "D:\Destination" -Mirror -ExcludeFrom ".\Exclusions.txt" -DeleteExcluded -WhatIf
-
-    .NOTES
-    PSSync performs a SHA-256 self-test before synchronization modifies the
-    destination. PSSync does not claim FIPS 140 certification or compliance.
-    #>
+    # .SYNOPSIS
+    # Synchronizes files and directories from a source directory to a destination directory.
+    #
+    # .DESCRIPTION
+    # PSSync synchronizes missing and newer source files to a destination directory.
+    # It can optionally remove destination-only files and directories with -Mirror.
+    #
+    # PSSync uses LastWriteTimeUtc to determine whether an existing destination file
+    # needs to be transferred. Files that are copied or updated are verified using
+    # SHA-256 after transfer. Successful transfers also preserve the source
+    # CreationTimeUtc and LastWriteTimeUtc values at the destination.
+    #
+    # .PARAMETER Source
+    # The source directory to synchronize.
+    #
+    # .PARAMETER Destination
+    # The destination directory to synchronize.
+    #
+    # .PARAMETER Mirror
+    # Removes destination-only files and directories.
+    #
+    # .PARAMETER ChangesOnly
+    # Suppresses per-item messages for files that require no action.
+    #
+    # .PARAMETER ExcludeFrom
+    # Text file containing glob patterns for paths excluded from source and
+    # destination enumeration. Excluded destination content is preserved in Mirror mode
+    # unless -DeleteExcluded is also given.
+    #
+    # .PARAMETER DeleteExcluded
+    # Requires -Mirror. Deletes destination files and directories that match an
+    # exclusion pattern (excluded directories are deleted with their contents),
+    # like rsync's --delete-excluded. Use -WhatIf first to see what would be deleted.
+    #
+    # .EXAMPLE
+    # PSSync "C:\Source" "D:\Destination"
+    #
+    # .EXAMPLE
+    # PSSync "C:\Source" "D:\Destination" -Mirror
+    #
+    # .EXAMPLE
+    # PSSync "C:\Source" "D:\Destination" -Mirror -WhatIf
+    #
+    # .EXAMPLE
+    # PSSync "C:\Source" "D:\Destination" -ChangesOnly
+    #
+    # .EXAMPLE
+    # PSSync "C:\Source" "D:\Destination" -Mirror -ExcludeFrom ".\Exclusions.txt" -DeleteExcluded -WhatIf
+    #
+    # .NOTES
+    # PSSync performs a SHA-256 self-test before synchronization modifies the
+    # destination. PSSync does not claim FIPS 140 certification or compliance.
 
    [CmdletBinding(SupportsShouldProcess)]
     param(
