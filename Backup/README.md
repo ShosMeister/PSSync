@@ -1,6 +1,6 @@
 # PSSync nightly NAS backup
 
-`Invoke-PSSyncBackup.ps1` mirrors one or more local drives or folders (for example `D:\` and `E:\`) to folders on a NAS SMB share, using the PSSync module in this repository. It is meant to run nightly from Task Scheduler as an emergency-restore copy of the data on one Windows PC. It is a file-level copy, not a disk image or Volume Shadow Copy backup.
+`Invoke-PSSyncBackup.ps1` mirrors one or more local drives or folders (for example `D:\` and `E:\`) to folders on a NAS SMB share. The scheduled task runs the deployed script and PSSync module from `<NextcloudArchiveRoot>\Scripts`, not the development copy on E:. This keeps development edits from changing the nightly job until they are deliberately deployed. It is an emergency-restore file copy, not a disk image or Volume Shadow Copy backup.
 
 Each run:
 
@@ -66,7 +66,7 @@ Get-Credential -Message 'NAS user name and password' |
 
 ### 3. Email setup
 
-The backup sends an email only when a live run fails, so it is easy to miss that it was never set up. Until it is, every run logs `WARNING: Failure email is NOT set up` with the reason, and `Register-PSSyncBackupTask.ps1` refuses to create the scheduled task.
+By default the backup sends an email only when a live run fails, so it is easy to miss that it was never set up. Until it is, every run logs `WARNING: Failure email is NOT set up` with the reason, and `Register-PSSyncBackupTask.ps1` refuses to create the scheduled task.
 
 In `Backup.Settings.psd1`, fill in the `Email` section:
 
@@ -78,7 +78,9 @@ In `Backup.Settings.psd1`, fill in the `Email` section:
 | `From` | `backup-sender@example.com` | Usually must be the account you log in to the SMTP server with |
 | `To` | `you@example.com` | One address, or several separated by `;` or `,` |
 | `CredentialFile` | `email-credential.xml` | Set to `''` if your server needs no login |
-| `SubjectPrefix` | `PSSync backup FAILED` | Start of the email subject |
+| `SubjectPrefix` | `PSSync backup FAILED` | Start of the failure email subject |
+| `SendOn` | `Failure` or `Always` | `Failure` (default): email only when a live run fails, with the zipped log attached. `Always`: also email a summary of each job after every successful live run (no attachment). Preview runs never email. |
+| `SuccessSubjectPrefix` | `PSSync backup succeeded` | Start of the success email subject (used with `SendOn = 'Always'`) |
 
 Then save the SMTP login. Many providers (Gmail, Outlook.com, iCloud, and others with two-step sign-in) require an **app password** here, not your normal password; create one in your email account's security settings.
 
@@ -93,11 +95,11 @@ To test the email without waiting for a failure, run this once. It sends one tes
 $ScriptPath = '.\Backup\Invoke-PSSyncBackup.ps1'
 $Settings = Import-PowerShellDataFile (Join-Path $ConfigRoot 'Backup.Settings.psd1')
 $Ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $ScriptPath), [ref]$null, [ref]$null)
-. ([scriptblock]::Create($Ast.Find({ $args[0].Name -eq 'Send-FailureEmail' }, $true).Extent.Text))
+. ([scriptblock]::Create($Ast.Find({ $args[0].Name -eq 'Send-BackupEmail' }, $true).Extent.Text))
 $TestLog = Join-Path $env:TEMP 'PSSyncBackup-EmailTest.log'
 'PSSync email test - ignore.' | Set-Content $TestLog
-$TestResult = [PSCustomObject]@{ Name = 'Email test'; Status = 'Test'; Copied = 0; Updated = 0; DeletedFiles = 0; DeletedDirectories = 0; Errors = 0; Source = '-'; Destination = '-' }
-Send-FailureEmail -EmailSettings $Settings.Email -TranscriptPath $TestLog -Results @($TestResult)
+$TestResult = [PSCustomObject]@{ Name = 'Email test'; Status = 'Test'; Copied = 0; Updated = 0; DeletedFiles = 0; DeletedDirectories = 0; DeletedExcluded = 0; Errors = 0; DeferredFiles = 0; Source = '-'; Destination = '-' }
+Send-BackupEmail -EmailSettings $Settings.Email -TranscriptPath $TestLog -Results @($TestResult)
 ```
 
 ### 4. Review the exclusion file
@@ -132,13 +134,13 @@ The first run copies everything and can take many hours; later runs only copy wh
 
 ### 6. Schedule it
 
-From an elevated Windows PowerShell 5.1 window:
+From an elevated Windows PowerShell 5.1 window, run the registration script from the development repository. It deploys the current scripts and module to Nextcloud, then points Task Scheduler at that deployed copy:
 
 ```powershell
 .\Backup\Register-PSSyncBackupTask.ps1 -StartTime '02:00' -ConfigDirectory $ConfigRoot
 ```
 
-The task passes the config folder to every run. To move the config folder later, register the task again with the new path.
+The task passes the Nextcloud `Config` folder to every run. The action and working directory both point into `<NextcloudArchiveRoot>\Scripts`. Later edits to E: do not affect the task. To deploy reviewed changes and update the task, run the registration command again; it refreshes the Nextcloud script copy and keeps the same daily schedule. To move the config folder or archive root, update `Backup.Settings.psd1` and register the task again.
 
 The task runs only while the account that registered it is signed in (a locked screen is fine). It runs in your desktop session, so Outlook can be asked to close normally and the cloud sync client can upload the live log. No Windows password is stored with the task. If you are not signed in at the scheduled time, the run starts at your next sign-in. The task wakes the computer when supported and does not start a second copy while one is running. A PowerShell window is shown while it runs; closing it stops the backup.
 
@@ -150,9 +152,9 @@ The task runs only while the account that registered it is signed in (a locked s
 
 **Outlook.** Classic Outlook (`OUTLOOK.EXE`) keeps its PST files open. Before the jobs start it is asked to close normally; if it is still running after 2 minutes (for example a dialog is open) it is ended and a warning is logged. It is not restarted afterwards. The new Outlook app (`olk.exe`) is not touched. Set `CloseOutlook = $false` to turn this off.
 
-**Logging.** The log is written directly to `<NextcloudArchiveRoot>\Logs` as `PSSyncBackup-<yyyyMMdd-HHmmss>.log`, so it can be watched from any device that syncs that folder. Every change is logged as it happens, rsync style, and the file is updated every `LogFlushSeconds` (default 10); job start/end, errors and failures are written immediately. Scan and analysis progress is logged about every 10 seconds. For files of 100 MB or more, `COPYING`, periodic `PROGRESS`, and `VERIFYING` lines show a long transfer while it runs. If the synced folder cannot be written, logging continues in the `Backup\Logs` folder beside the scripts (ignored by Git) and that log is copied to the synced folder as `PSSyncBackup-<timestamp>.local.log` at the end. Logs are kept for `LogRetentionDays` (default 10). A copy of the scripts and module is kept under `<NextcloudArchiveRoot>\Scripts`. The cloud sync client uploads the log only while it is running, which normally means while you are signed in.
+**Logging.** The log is written directly to `<NextcloudArchiveRoot>\Logs` as `PSSyncBackup-<yyyyMMdd-HHmmss>.log`, so it can be watched from any device that syncs that folder. Every change is logged as it happens, rsync style, and the file is updated every `LogFlushSeconds` (default 10); job start/end, errors and failures are written immediately. Scan and analysis progress is logged about every 10 seconds. For files of 100 MB or more, `COPYING`, periodic `PROGRESS`, and `VERIFYING` lines show a long transfer while it runs. If the synced folder cannot be written, logging continues in the `Backup\Logs` folder beside the deployed scripts and that log is copied to the synced folder as `PSSyncBackup-<timestamp>.local.log` at the end. Old logs are deleted at the end of each run: a log goes when it is older than `LogRetentionDays` (default 10), or when it is not among the newest `LogsToKeep` logs (no count limit unless set). The deployment copy and module are kept under `<NextcloudArchiveRoot>\Scripts`. The cloud sync client uploads the log only while it is running, which normally means while you are signed in.
 
-**Failures.** A job fails if PSSync reports any error, the source or NAS folder is unavailable, or a folder cannot be read. The other jobs still run. On a failed live run the failure email is sent with the zipped log attached.
+**Failures.** A job fails if PSSync reports any error, the source or NAS folder is unavailable, or a folder cannot be read. The other jobs still run. On a failed live run the failure email is sent with the zipped log attached. With `SendOn = 'Always'`, a successful live run sends a summary email as well.
 
 ## Limitations
 

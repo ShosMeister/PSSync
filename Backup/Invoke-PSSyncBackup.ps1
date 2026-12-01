@@ -1,41 +1,60 @@
-<#
-    Invoke-PSSyncBackup.ps1
-
-    What it does:
-        Nightly mirrored backup of the configured source drives (D:\ and E:\)
-        to folders on the NAS SMB share, using the PSSync module from this
-        repository. Intended to be run by the scheduled task, not as the
-        everyday interactive PSSync command.
-
-    Passed in:
-        -WhatIf     PowerShell's built-in preview: PSSync runs with -WhatIf
-                    and nothing on the NAS is changed. Outlook is not closed.
-        -ConfigDirectory  Folder holding Backup.Settings.psd1 and the two
-                          encrypted credential files. Defaults to the Config
-                          folder beside this script (ignored by Git). The
-                          scheduled task passes the folder it was registered
-                          with, for example a folder in a synced cloud drive.
-
-    Passed out:
-        Exit code 0 when every job succeeded, 1 when anything failed.
-        A live log named PSSyncBackup-<yyyyMMdd-HHmmss>.log in the Nextcloud
-        archive (NextcloudArchiveRoot\LogDirectory, default ...\Logs), so a
-        run can be watched from any device that syncs that folder.
-
-    Live logging:
-        Every line is shown on the console immediately and appended to the
-        Nextcloud log at least every LogFlushSeconds (default 10). Job
-        start/end, errors, failures, and the start of a transfer or
-        verification of any file of LARGE_FILE_BYTES or more are written
-        immediately. Large transfers also log a PROGRESS line about every
-        10 seconds. Writing in short bursts instead of on every single line
-        gives the Nextcloud client quiet moments in which to upload the file.
-
-        If the Nextcloud log cannot be created, or cannot be written for
-        several flushes in a row, logging continues in
-        the Logs folder beside this script and that log is copied to the
-        Nextcloud log folder as PSSyncBackup-<timestamp>.local.log at the end.
-#>
+#+----------------------------------------------------------------------------------+
+#| Invoke-PSSyncBackup.ps1 - Nightly PSSync NAS Backup                              |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Mirrors the configured local drives or folders (for example D:\ and E:\) to      |
+#| folders on a NAS SMB share every night, as an emergency-restore copy of this     |
+#| PC's data, using the PSSync module.                                              |
+#|                                                                                  |
+#| What It Does:                                                                    |
+#| - Reads its settings and encrypted credentials from the config folder.           |
+#| - Writes a live log to a synced folder (Nextcloud) so a run can be watched from  |
+#|   any device.                                                                    |
+#| - Closes classic Outlook so its PST files can be copied.                         |
+#| - Maps the NAS share with the saved NAS credential.                              |
+#| - Runs PSSync -Mirror for each job, with the exclusion file and, if set,         |
+#|   -DeleteExcluded.                                                               |
+#| - Deletes old logs by age and/or count.                                          |
+#| - Emails a report: on failure (with the log attached), or after every run if     |
+#|   Email.SendOn is Always.                                                        |
+#|                                                                                  |
+#| What It Does Not Do:                                                             |
+#| - Does not image disks or use Volume Shadow Copy; files are copied one by one.   |
+#| - Does not keep old versions; the NAS holds one current copy.                    |
+#| - Does not back up files that are locked open all night (they are deferred).     |
+#| - Does not restart Outlook after closing it.                                     |
+#| - Does not deploy itself; Register-PSSyncBackupTask.ps1 does that.               |
+#|                                                                                  |
+#| How It Runs:                                                                     |
+#| Task Scheduler runs the deployed copy of this script in                          |
+#| <NextcloudArchiveRoot>\Scripts\Backup, never the development copy, so editing    |
+#| the source cannot change the nightly job until it is deliberately redeployed.    |
+#| The task runs in the signed-in user's session.                                   |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| -ConfigDirectory  Folder holding Backup.Settings.psd1 and the credential files.  |
+#| Defaults to Config beside this script.                                           |
+#| -WhatIf           Preview: PSSync runs with -WhatIf, nothing on the NAS changes, |
+#| Outlook is not closed, no email is sent.                                         |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Exit code 0 when every job succeeded, 1 when anything failed. The log            |
+#| PSSyncBackup-<yyyyMMdd-HHmmss>.log in the synced Logs folder.                    |
+#|                                                                                  |
+#| Requirements:                                                                    |
+#| - Windows PowerShell 5.1.                                                        |
+#| - PSSync.psm1 in the folder above this script.                                   |
+#| - Backup.Settings.psd1, nas-credential.xml and (for email) email-credential.xml  |
+#|   in the config folder, created by the account that runs the task.               |
+#| - The NAS reachable and each job's destination folder already present.           |
+#|                                                                                  |
+#| Restrictions:                                                                    |
+#| - Credentials are DPAPI-encrypted: only the account that created them, on this   |
+#|   PC, can use them.                                                              |
+#| - The synced folder uploads the log only while its sync client is running.       |
+#| - Paths of 260 characters or more cannot be copied under PowerShell 5.1 and are  |
+#|   reported as errors.                                                            |
+#+----------------------------------------------------------------------------------+
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string]$ConfigDirectory = (Join-Path $PSScriptRoot 'Config')
@@ -44,12 +63,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-<#
-    -WhatIf is PowerShell's built-in switch. Remember it for PSSync and the
-    Outlook step, then turn it off for this script's own housekeeping, so
-    the log file, script archive, and NAS drive mapping still work in a
-    preview run.
-#>
+#+----------------------------------------------------------------------------------+
+#| -WhatIf is PowerShell's built-in switch. Remember it for PSSync and the Outlook  |
+#| step, then turn it off for this script's own housekeeping, so the log file,      |
+#| script archive, and NAS drive mapping still work in a preview run.               |
+#+----------------------------------------------------------------------------------+
 $Preview = [bool]$WhatIfPreference
 $WhatIfPreference = $false
 
@@ -87,21 +105,23 @@ $NasDriveName = 'PSSyncNAS'
 $NasDriveCreated = $false
 $DeleteExcludedEnabled = $false
 
-<#
-    Get-ArchiveLogDirectory
-
-    What it does:
-        Works out the Nextcloud folder that holds the backup logs.
-
-    Passed in:
-        Nothing. Uses $script:Settings (NextcloudArchiveRoot, LogDirectory).
-        LogDirectory may be a full path, or a folder name under
-        NextcloudArchiveRoot. It defaults to 'Logs'.
-
-    Passed out:
-        The folder path, or an empty string when no Nextcloud archive root
-        is configured.
-#>
+#+----------------------------------------------------------------------------------+
+#| Get-ArchiveLogDirectory - Returns The Synced Log Folder                          |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Works out the synced (Nextcloud) folder that holds the backup logs.              |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| None.                                                                            |
+#| - Uses $script:Settings: NextcloudArchiveRoot and LogDirectory (a folder name    |
+#|   under the root, or a full path; default Logs).                                 |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns the folder path, or an empty string when no NextcloudArchiveRoot is set. |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None.                                                                          |
+#+----------------------------------------------------------------------------------+
 function Get-ArchiveLogDirectory
 {
     if ($null -eq $script:Settings)
@@ -129,19 +149,25 @@ function Get-ArchiveLogDirectory
     return (Join-Path $ArchiveRoot $LogDirectoryName)
 }
 
-<#
-    New-BackupLogFile
-
-    What it does:
-        Creates the log folder if needed and an empty log file for this run.
-
-    Passed in:
-        -Directory   Folder to hold the log.
-
-    Passed out:
-        Full path of the log file. Throws if the folder or file cannot be
-        created.
-#>
+#+----------------------------------------------------------------------------------+
+#| New-BackupLogFile - Creates This Run's Log File                                  |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Creates the log folder if needed and an empty log file for this run.             |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| Directory As String                                                              |
+#| - Folder to hold the log.                                                        |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns the full path of the log file.                                           |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Creates the folder and the file if they do not exist.                          |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| Throws if the folder or file cannot be created.                                  |
+#+----------------------------------------------------------------------------------+
 function New-BackupLogFile
 {
     param(
@@ -158,20 +184,28 @@ function New-BackupLogFile
     return $NewLogPath
 }
 
-<#
-    Initialize-BackupLog
-
-    What it does:
-        Chooses where this run logs. The Nextcloud log folder is used when
-        it is configured and can be written; otherwise the local log folder.
-        Also reads the optional LogFlushSeconds setting.
-
-    Passed in:
-        Nothing. Uses $script:Settings.
-
-    Passed out:
-        Nothing. Sets $script:LogPath and $script:LogIsLocalFallback.
-#>
+#+----------------------------------------------------------------------------------+
+#| Initialize-BackupLog - Chooses Where This Run Logs                               |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Opens the run's log in the synced folder, or in the local Logs folder if the     |
+#| synced folder cannot be used.                                                    |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| None.                                                                            |
+#| - Uses $script:Settings, including the optional LogFlushSeconds.                 |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| None.                                                                            |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Sets $script:LogPath, $script:LogIsLocalFallback and $script:LogFlushSeconds.  |
+#| - Creates the log file.                                                          |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| Falls back to the local folder if the synced folder fails; throws only if both   |
+#| fail.                                                                            |
+#+----------------------------------------------------------------------------------+
 function Initialize-BackupLog
 {
     if ($null -ne $script:Settings -and $script:Settings.ContainsKey('LogFlushSeconds'))
@@ -198,23 +232,34 @@ function Initialize-BackupLog
     $script:LogIsLocalFallback = $true
 }
 
-<#
-    Write-BackupLog
-
-    What it does:
-        Timestamps a message, shows it on the console, and queues it for the
-        log file. The queue is written out when the flush interval has passed,
-        when -Flush is given, when the message is important (job start/end,
-        errors, failures), or when a large file transfer or verification is
-        starting.
-
-    Passed in:
-        -Message   Text to log.
-        -Flush     Write the queue to the log file now.
-
-    Passed out:
-        Nothing.
-#>
+#+----------------------------------------------------------------------------------+
+#| Write-BackupLog - Writes One Line To The Log                                     |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Timestamps a message, shows it on the console, and queues it for the log file.   |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Writes the queue to the file when LogFlushSeconds has passed.                  |
+#| - Writes immediately for -Flush, job start/end, errors and failures, and the     |
+#|   start of a large file transfer.                                                |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| Message As String                                                                |
+#| - The text to log (may be empty).                                                |
+#|                                                                                  |
+#| Flush As Switch                                                                  |
+#| - Write the queue to the file now.                                               |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| None.                                                                            |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Adds to $script:PendingLogLines; may call Save-BackupLog.                      |
+#|                                                                                  |
+#| Design Notes:                                                                    |
+#| Writing in short bursts, not on every line, gives the sync client quiet moments  |
+#| in which to upload the file.                                                     |
+#+----------------------------------------------------------------------------------+
 function Write-BackupLog
 {
     param(
@@ -238,23 +283,29 @@ function Write-BackupLog
     }
 }
 
-<#
-    Save-BackupLog
-
-    What it does:
-        Appends all queued lines to the log file. The file is opened, written
-        and closed each time, and shared for read/write/delete, so the
-        Nextcloud client (or anyone viewing the log) is never locked out.
-        If the file is busy, the write is retried a few times; if it still
-        fails the lines stay queued for the next flush. After several failed
-        flushes in a row the log switches to the local log folder.
-
-    Passed in:
-        Nothing. Uses $script:PendingLogLines and $script:LogPath.
-
-    Passed out:
-        Nothing. Clears $script:PendingLogLines on success.
-#>
+#+----------------------------------------------------------------------------------+
+#| Save-BackupLog - Appends Queued Lines To The Log File                            |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Writes all queued log lines to the log file.                                     |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Opens, appends and closes the file each time, shared for read/write/delete so  |
+#|   viewers and the sync client are never locked out.                              |
+#| - Retries a busy file a few times; keeps the lines queued if it still fails.     |
+#| - After several failed flushes, switches to the local log folder.                |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| None.                                                                            |
+#| - Uses $script:PendingLogLines and $script:LogPath.                              |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| None.                                                                            |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Appends to the log file and clears the queue on success.                       |
+#| - Updates $script:LastLogFlush and $script:LogWriteFailures.                     |
+#+----------------------------------------------------------------------------------+
 function Save-BackupLog
 {
     $script:LastLogFlush = Get-Date
@@ -307,21 +358,27 @@ function Save-BackupLog
     }
 }
 
-<#
-    Switch-BackupLogToLocal
-
-    What it does:
-        Moves logging from the Nextcloud log to a local log after repeated
-        write failures. Lines already written stay in the Nextcloud log;
-        queued and later lines go to the local log, which is copied to
-        Nextcloud at the end of the run when possible.
-
-    Passed in:
-        Nothing.
-
-    Passed out:
-        Nothing. Updates $script:LogPath and $script:LogIsLocalFallback.
-#>
+#+----------------------------------------------------------------------------------+
+#| Switch-BackupLogToLocal - Moves Logging To The Local Folder                      |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Continues logging in the local Logs folder after repeated failures to write the  |
+#| synced log.                                                                      |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| None.                                                                            |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| None.                                                                            |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Creates a local log file and points $script:LogPath at it.                     |
+#| - Sets $script:LogIsLocalFallback.                                               |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Lines already written stay in the synced log; the rest go to the local log,    |
+#|   which is copied to the synced folder at the end.                               |
+#+----------------------------------------------------------------------------------+
 function Switch-BackupLogToLocal
 {
     $FailedLogPath = $script:LogPath
@@ -342,20 +399,26 @@ function Switch-BackupLogToLocal
     }
 }
 
-<#
-    Copy-LocalLogToNextcloud
-
-    What it does:
-        When this run logged locally, copies that log to the Nextcloud log
-        folder as PSSyncBackup-<timestamp>.local.log, so it never overwrites
-        a partial Nextcloud log of the same run.
-
-    Passed in:
-        Nothing.
-
-    Passed out:
-        Nothing. Throws if the copy fails.
-#>
+#+----------------------------------------------------------------------------------+
+#| Copy-LocalLogToNextcloud - Copies A Fallback Log To The Synced Folder            |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| When the run logged locally, copies that log to the synced log folder at the     |
+#| end.                                                                             |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| None.                                                                            |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| None.                                                                            |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Writes PSSyncBackup-<timestamp>.local.log in the synced log folder, so a       |
+#|   partial synced log of the same run is not overwritten.                         |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| Throws if the copy fails; the caller logs a warning.                             |
+#+----------------------------------------------------------------------------------+
 function Copy-LocalLogToNextcloud
 {
     if (-not $script:LogIsLocalFallback -or $null -eq $script:LogPath)
@@ -374,24 +437,41 @@ function Copy-LocalLogToNextcloud
     Copy-Item -LiteralPath $script:LogPath -Destination $ArchiveCopyPath -Force -ErrorAction Stop
 }
 
-<#
-    Remove-OldBackupLogs
-
-    What it does:
-        Deletes PSSyncBackup-*.log files older than the retention period.
-
-    Passed in:
-        -Directory       Log folder to clean. Ignored if blank or missing.
-        -RetentionDays   Age in days after which a log is removed.
-
-    Passed out:
-        Nothing. Errors are ignored.
-#>
+#+----------------------------------------------------------------------------------+
+#| Remove-OldBackupLogs - Deletes Old Log Files                                     |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Keeps a log folder from growing without limit.                                   |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Deletes a log older than RetentionDays.                                        |
+#| - Deletes a log that is not among the newest LogsToKeep.                         |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| Directory As String                                                              |
+#| - Log folder; ignored if blank or missing.                                       |
+#|                                                                                  |
+#| RetentionDays As Integer                                                         |
+#| - Age in days after which a log is deleted.                                      |
+#|                                                                                  |
+#| LogsToKeep As Integer                                                            |
+#| - Number of newest logs to keep; 0 means no count limit.                         |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| None.                                                                            |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Deletes PSSyncBackup-*.log files only; nothing else in the folder.             |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| Files that cannot be deleted are skipped silently.                               |
+#+----------------------------------------------------------------------------------+
 function Remove-OldBackupLogs
 {
     param(
         [AllowEmptyString()][string]$Directory,
-        [Parameter(Mandatory = $true)][int]$RetentionDays
+        [Parameter(Mandatory = $true)][int]$RetentionDays,
+        [int]$LogsToKeep = 0
     )
 
     if ([string]::IsNullOrWhiteSpace($Directory) -or -not (Test-Path -LiteralPath $Directory -PathType Container))
@@ -399,26 +479,41 @@ function Remove-OldBackupLogs
         return
     }
 
-    Get-ChildItem -LiteralPath $Directory -Filter 'PSSyncBackup-*.log' -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-$RetentionDays) } |
-        Remove-Item -Force -ErrorAction SilentlyContinue
+    $OldestAllowed = (Get-Date).AddDays(-$RetentionDays)
+    $Logs = @(Get-ChildItem -LiteralPath $Directory -Filter 'PSSyncBackup-*.log' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending)
+
+    for ($lp = 0; $lp -lt $Logs.Count; $lp = $lp + 1)
+    {
+        $TooOld = $Logs[$lp].LastWriteTime -lt $OldestAllowed
+        $TooMany = ($LogsToKeep -gt 0) -and ($lp -ge $LogsToKeep)
+        if ($TooOld -or $TooMany)
+        {
+            Remove-Item -LiteralPath $Logs[$lp].FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
-<#
-    ConvertTo-BackupMessage
-
-    What it does:
-        Turns one record from PSSync's merged output streams into log text.
-        Verbose records are kept only for the transfer messages the backup
-        wants (COPYING, UPDATING, VERIFYING, PROGRESS); other verbose chatter
-        from cmdlets such as New-Item and Remove-Item is dropped.
-
-    Passed in:
-        -Record   Information, verbose, error, or other output record.
-
-    Passed out:
-        The message text, or an empty string for records to skip.
-#>
+#+----------------------------------------------------------------------------------+
+#| ConvertTo-BackupMessage - Converts PSSync Output To Log Text                     |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Turns one record from PSSync's combined output streams into a line of log text.  |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| Record As Object                                                                 |
+#| - An information, verbose, error or other output record.                         |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns the message text, or an empty string for records to skip.                |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None.                                                                          |
+#|                                                                                  |
+#| Design Notes:                                                                    |
+#| Only COPYING, UPDATING, VERIFYING and PROGRESS verbose lines are kept; verbose   |
+#| chatter from cmdlets such as New-Item is dropped.                                |
+#+----------------------------------------------------------------------------------+
 function ConvertTo-BackupMessage
 {
     param(
@@ -446,22 +541,38 @@ function ConvertTo-BackupMessage
     return [string]$Record
 }
 
-<#
-    Invoke-BackupJob
-
-    What it does:
-        Runs PSSync for one source/destination pair, logging every message as
-        it arrives, and collects the final summary counts.
-
-    Passed in:
-        -Job           Hashtable with Name, Source, Destination (folder name
-                       under the NAS share).
-        -PreviewMode   Run PSSync with -WhatIf.
-
-    Passed out:
-        Nothing returned. Adds a result object to $script:TaskResults and
-        sets $script:HadFailure when the job fails.
-#>
+#+----------------------------------------------------------------------------------+
+#| Invoke-BackupJob - Runs PSSync For One Job                                       |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Mirrors one source to its NAS destination folder and records the result.         |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Checks the source and destination folders exist.                               |
+#| - Runs PSSync with -Mirror, -ChangesOnly, the exclusion file, -Verbose and, if   |
+#|   set, -DeleteExcluded.                                                          |
+#| - Logs each message as it arrives; thins scan progress to one line every 10      |
+#|   seconds and logs transfer lines only for large files.                          |
+#| - Reads the counts from PSSync's summary.                                        |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| Job As Hashtable                                                                 |
+#| - Name, Source, and Destination (folder under the NAS share).                    |
+#|                                                                                  |
+#| PreviewMode As Switch                                                            |
+#| - Run PSSync with -WhatIf.                                                       |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| None returned. Adds a result object to $script:TaskResults.                      |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Changes the NAS destination (unless PreviewMode).                              |
+#| - Sets $script:HadFailure when the job fails.                                    |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| A job fails if a folder is missing, PSSync reports errors, or PSSync ends        |
+#| without its summary. Other jobs still run.                                       |
+#+----------------------------------------------------------------------------------+
 function Invoke-BackupJob
 {
     param(
@@ -482,11 +593,11 @@ function Invoke-BackupJob
         DeletedExcluded = 0
     }
 
-    <#
-        PSSync reports scan and analysis progress every 100 items. Only one
-        of those lines is logged every SCAN_PROGRESS_SECONDS, which keeps the
-        log readable and small; every change line is still logged.
-    #>
+    #+----------------------------------------------------------------------------------+
+    #| PSSync reports scan and analysis progress every 100 items. Only one of those     |
+    #| lines is logged every SCAN_PROGRESS_SECONDS, which keeps the log readable and    |
+    #| small; every change line is still logged.                                        |
+    #+----------------------------------------------------------------------------------+
     $LastScanProgress = [datetime]::MinValue
 
     Write-BackupLog ('START JOB: {0}; Source={1}; Destination={2}' -f $Job.Name, $Job.Source, $DestinationPath)
@@ -504,15 +615,14 @@ function Invoke-BackupJob
             throw "NAS destination folder is unavailable: $DestinationPath"
         }
 
-        <#
-            -Verbose turns on PSSync's COPYING / PROGRESS / VERIFYING lines.
-            They are only produced when asked for, so ordinary interactive
-            PSSync runs are unchanged.
-        #>
-        <#
-            -DeleteExcluded (setting DeleteExcluded = $true) also removes NAS
-            copies of anything that matches the exclusion file.
-        #>
+        #+----------------------------------------------------------------------------------+
+        #| -Verbose turns on PSSync's COPYING / PROGRESS / VERIFYING lines. They are only   |
+        #| produced when asked for, so ordinary interactive PSSync runs are unchanged.      |
+        #+----------------------------------------------------------------------------------+
+        #+----------------------------------------------------------------------------------+
+        #| -DeleteExcluded (setting DeleteExcluded = $true) also removes NAS copies of      |
+        #| anything that matches the exclusion file.                                        |
+        #+----------------------------------------------------------------------------------+
         $PSSyncParameters = @{
             Source = $Job.Source
             Destination = $DestinationPath
@@ -559,11 +669,11 @@ function Invoke-BackupJob
                     $RunSummary.DeletedDirectories = [int]$Matches[1]
                 }
 
-                <#
-                    COPYING / UPDATING / VERIFYING lines are only logged for
-                    large files, where the transfer takes long enough to be
-                    worth watching; small files just get their COPIED line.
-                #>
+                #+----------------------------------------------------------------------------------+
+                #| COPYING / UPDATING / VERIFYING lines are only logged for large files, where the  |
+                #| transfer takes long enough to be worth watching; small files just get their      |
+                #| COPIED line.                                                                     |
+                #+----------------------------------------------------------------------------------+
                 if ($Message -match $script:TRANSFER_START_PATTERN -and [int64]$Matches[1] -lt $script:LARGE_FILE_BYTES)
                 {
                     return
@@ -617,23 +727,36 @@ function Invoke-BackupJob
     Write-BackupLog ('END JOB: {0}; Status={1}; Copied={2}; Updated={3}; DeletedFiles={4}; DeletedExcluded={5}; PSSyncErrors={6}; DeferredTransientFiles={7}' -f $Result.Name, $Result.Status, $Result.Copied, $Result.Updated, $Result.DeletedFiles, $Result.DeletedExcluded, $Result.Errors, $Result.DeferredFiles)
 }
 
-<#
-    Get-EmailSetupProblems
-
-    What it does:
-        Checks that the failure email has been set up, so a new user who
-        copied the example settings finds out at once, not on the night a
-        backup fails. Checks that SmtpServer, From and To are filled in and
-        are not the example placeholders (example.com), and that the SMTP
-        credential file exists when one is configured.
-
-    Passed in:
-        -EmailSettings   The Email hashtable from the settings file (or $null).
-        -ConfigRoot      Folder holding the credential file.
-
-    Passed out:
-        A list of problem descriptions; empty when email is set up.
-#>
+#+----------------------------------------------------------------------------------+
+#| Get-EmailSetupProblems - Checks The Email Settings                               |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Finds out whether the report email is set up, so a missing setup is noticed at   |
+#| once rather than on the night a backup fails.                                    |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - SmtpServer, From and To must be filled in and not the example.com              |
+#|   placeholders.                                                                  |
+#| - SendOn, if present, must be Failure or Always.                                 |
+#| - The SMTP credential file must exist when one is configured.                    |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| EmailSettings As Hashtable                                                       |
+#| - The Email section of the settings (may be $null).                              |
+#|                                                                                  |
+#| ConfigRoot As String                                                             |
+#| - Folder holding the credential file.                                            |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns a list of problem descriptions; empty when email is set up.              |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None.                                                                          |
+#|                                                                                  |
+#| Usage:                                                                           |
+#| Called at the start of every run, and by Register-PSSyncBackupTask.ps1, which    |
+#|     refuses to register the task if any problem is found.                        |
+#+----------------------------------------------------------------------------------+
 function Get-EmailSetupProblems
 {
     param(
@@ -661,6 +784,12 @@ function Get-EmailSetupProblems
         }
     }
 
+    $SendOn = [string]$EmailSettings['SendOn']
+    if (-not [string]::IsNullOrWhiteSpace($SendOn) -and $SendOn -notin @('Failure', 'Always'))
+    {
+        $Problems.Add(('Email.SendOn is ''{0}''; use ''Failure'' or ''Always''' -f $SendOn))
+    }
+
     $CredentialName = [string]$EmailSettings['CredentialFile']
     if (-not [string]::IsNullOrWhiteSpace($CredentialName))
     {
@@ -674,11 +803,47 @@ function Get-EmailSetupProblems
     return $Problems
 }
 
-function Send-FailureEmail {
+#+----------------------------------------------------------------------------------+
+#| Send-BackupEmail - Sends The Backup Report Email                                 |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Emails the result of a run.                                                      |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Failure report: each job's counts, with the zipped log attached.               |
+#| - Success report (Email.SendOn = Always): each job's counts, no attachment.      |
+#| - Signs in to the SMTP server with the encrypted credential, using TLS.          |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| EmailSettings As Hashtable                                                       |
+#| - The Email section of the settings.                                             |
+#|                                                                                  |
+#| TranscriptPath As String                                                         |
+#| - This run's log file.                                                           |
+#|                                                                                  |
+#| Results As Object[]                                                              |
+#| - One result per job (may be empty).                                             |
+#|                                                                                  |
+#| Succeeded As Switch                                                              |
+#| - Send the success report instead of the failure report.                         |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| None.                                                                            |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Creates and deletes a temporary zip of the log in %TEMP% (failure report       |
+#|   only).                                                                         |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| Throws if the email cannot be sent; the caller logs EMAIL FAILURE.               |
+#+----------------------------------------------------------------------------------+
+function Send-BackupEmail
+{
     param(
         [Parameter(Mandatory = $true)][hashtable]$EmailSettings,
         [Parameter(Mandatory = $true)][string]$TranscriptPath,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Results
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Results,
+        [switch]$Succeeded
     )
 
     $Smtp = $null
@@ -686,10 +851,12 @@ function Send-FailureEmail {
     $Attachment = $null
     $ArchivePath = Join-Path $env:TEMP ((Split-Path -Leaf $TranscriptPath) + '.zip')
 
-    try {
+    try
+    {
         if ([string]::IsNullOrWhiteSpace([string]$EmailSettings.SmtpServer) -or
             [string]::IsNullOrWhiteSpace([string]$EmailSettings.From) -or
-            [string]::IsNullOrWhiteSpace([string]$EmailSettings.To)) {
+            [string]::IsNullOrWhiteSpace([string]$EmailSettings.To))
+        {
             throw 'Email settings are incomplete. Configure SmtpServer, From, and To in Backup.Settings.psd1.'
         }
 
@@ -701,9 +868,11 @@ function Send-FailureEmail {
         $Smtp.Timeout = 30000
 
         $EmailCredentialName = [string]$EmailSettings.CredentialFile
-        if (-not [string]::IsNullOrWhiteSpace($EmailCredentialName)) {
+        if (-not [string]::IsNullOrWhiteSpace($EmailCredentialName))
+        {
             $EmailCredentialPath = Join-Path $script:ConfigRoot $EmailCredentialName
-            if (-not (Test-Path -LiteralPath $EmailCredentialPath -PathType Leaf)) {
+            if (-not (Test-Path -LiteralPath $EmailCredentialPath -PathType Leaf))
+            {
                 throw "SMTP credential file is configured but missing: $EmailCredentialPath"
             }
             $EmailCredential = Import-Clixml -LiteralPath $EmailCredentialPath
@@ -712,75 +881,116 @@ function Send-FailureEmail {
 
         $Message = New-Object System.Net.Mail.MailMessage
         $Message.From = [System.Net.Mail.MailAddress]::new([string]$EmailSettings.From)
-        foreach ($Recipient in ([string]$EmailSettings.To -split '[;,]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+        foreach ($Recipient in ([string]$EmailSettings.To -split '[;,]' | ForEach-Object { $_.Trim() } | Where-Object { $_ }))
+        {
             [void]$Message.To.Add($Recipient)
         }
 
-        $SubjectPrefix = [string]$EmailSettings.SubjectPrefix
-        if ([string]::IsNullOrWhiteSpace($SubjectPrefix)) {
-            $SubjectPrefix = 'PSSync backup FAILED'
+        if ($Succeeded)
+        {
+            $SubjectPrefix = [string]$EmailSettings.SuccessSubjectPrefix
+            if ([string]::IsNullOrWhiteSpace($SubjectPrefix))
+            {
+                $SubjectPrefix = 'PSSync backup succeeded'
+            }
+            $Opening = 'The scheduled PSSync backup completed successfully.'
+        }
+        else
+        {
+            $SubjectPrefix = [string]$EmailSettings.SubjectPrefix
+            if ([string]::IsNullOrWhiteSpace($SubjectPrefix))
+            {
+                $SubjectPrefix = 'PSSync backup FAILED'
+            }
+            $Opening = 'The scheduled PSSync backup reported a failure.'
         }
         $Message.Subject = '{0} - {1}' -f $SubjectPrefix, (Get-Date -Format 'yyyy-MM-dd HH:mm')
-        $ResultLines = foreach ($Result in $Results) {
-            'Job: {0}; Status: {1}; Copied: {2}; Updated: {3}; Deleted files: {4}; Deleted directories: {5}; Errors: {6}; Source: {7}; Destination: {8}' -f `
+
+        $ResultLines = foreach ($Result in $Results)
+        {
+            'Job: {0}; Status: {1}; Copied: {2}; Updated: {3}; Deleted files: {4}; Deleted directories: {5}; Deleted excluded: {6}; Errors: {7}; Deferred: {8}; Source: {9}; Destination: {10}' -f `
                 $Result.Name, $Result.Status, $Result.Copied, $Result.Updated, $Result.DeletedFiles, `
-                $Result.DeletedDirectories, $Result.Errors, $Result.Source, $Result.Destination
+                $Result.DeletedDirectories, $Result.DeletedExcluded, $Result.Errors, $Result.DeferredFiles, $Result.Source, $Result.Destination
+        }
+
+        if ($Succeeded)
+        {
+            $LogLine = "Log: $TranscriptPath"
+        }
+        else
+        {
+            $LogLine = "Full log attached: $TranscriptPath"
         }
         $Message.Body = @(
-            'The scheduled PSSync backup reported a failure.'
+            $Opening
             ''
             $ResultLines
             ''
-            "Full log attached: $TranscriptPath"
+            $LogLine
         ) -join [Environment]::NewLine
 
-        $AttachmentPath = $TranscriptPath
-        try {
-            Compress-Archive -LiteralPath $TranscriptPath -DestinationPath $ArchivePath -CompressionLevel Optimal -Force -ErrorAction Stop
-            $AttachmentPath = $ArchivePath
-        }
-        catch {
+        if (-not $Succeeded)
+        {
             $AttachmentPath = $TranscriptPath
+            try
+            {
+                Compress-Archive -LiteralPath $TranscriptPath -DestinationPath $ArchivePath -CompressionLevel Optimal -Force -ErrorAction Stop
+                $AttachmentPath = $ArchivePath
+            }
+            catch
+            {
+                $AttachmentPath = $TranscriptPath
+            }
+
+            $Attachment = [System.Net.Mail.Attachment]::new($AttachmentPath)
+            [void]$Message.Attachments.Add($Attachment)
         }
 
-        $Attachment = [System.Net.Mail.Attachment]::new($AttachmentPath)
-        [void]$Message.Attachments.Add($Attachment)
         $Smtp.Send($Message)
     }
-    finally {
-        if ($null -ne $Message) { $Message.Dispose() }
-        if ($null -ne $Smtp) { $Smtp.Dispose() }
-        if (Test-Path -LiteralPath $ArchivePath) {
+    finally
+    {
+        if ($null -ne $Message)
+        {
+            $Message.Dispose()
+        }
+        if ($null -ne $Smtp)
+        {
+            $Smtp.Dispose()
+        }
+        if (Test-Path -LiteralPath $ArchivePath)
+        {
             Remove-Item -LiteralPath $ArchivePath -Force -ErrorAction SilentlyContinue
         }
     }
 }
 
-<#
-    Close-OutlookClassic
-
-    What it does:
-        Closes classic Outlook (OUTLOOK.EXE) before the backup so its PST
-        files are not changing while they are copied. The new Outlook app
-        (olk.exe) does not use PST files and is left alone.
-
-        Each Outlook process is first asked to close normally (the same as
-        clicking the X). If it is still running after OUTLOOK_CLOSE_SECONDS,
-        for example because a dialog is open or the task is running in a
-        different Windows session from Outlook, it is ended forcefully and
-        that is logged as a warning.
-
-        In Preview mode nothing is closed; the log only says what would
-        happen.
-
-    Passed in:
-        -PreviewMode   Log only; do not close Outlook.
-
-    Passed out:
-        Nothing. Every step is written to the backup log. A failure to
-        close Outlook is logged but does not stop the backup; any PST
-        that then changes during the copy is reported by PSSync as usual.
-#>
+#+----------------------------------------------------------------------------------+
+#| Close-OutlookClassic - Closes Classic Outlook Before The Backup                  |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Closes classic Outlook (OUTLOOK.EXE) so its PST files are not changing while     |
+#| they are copied.                                                                 |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Asks each Outlook process to close normally.                                   |
+#| - Ends any still running after OUTLOOK_CLOSE_SECONDS, with a warning.            |
+#| - Waits briefly for the PST files to be released.                                |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| PreviewMode As Switch                                                            |
+#| - Only log what would happen.                                                    |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| None. Every step is logged.                                                      |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Closes or ends Outlook. It is not restarted.                                   |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - The new Outlook app (olk.exe) is not touched; it does not use PST files.       |
+#| - A forced close may make Outlook check its data file the next time it starts.   |
+#+----------------------------------------------------------------------------------+
 function Close-OutlookClassic
 {
     param(
@@ -837,32 +1047,23 @@ function Close-OutlookClassic
         }
     }
 
-    <#
-        Give Outlook's PST handles a moment to be released after exit.
-    #>
+    #+----------------------------------------------------------------------------------+
+    #| Give Outlook's PST handles a moment to be released after exit.                   |
+    #+----------------------------------------------------------------------------------+
     Start-Sleep -Seconds 5
 }
 
-function Copy-ScriptsToNextcloud {
-    param([Parameter(Mandatory = $true)][string]$ArchiveRoot)
-
-    $ArchiveScriptRoot = Join-Path $ArchiveRoot 'Scripts'
-    $ArchiveBackupDirectory = Join-Path $ArchiveScriptRoot 'Backup'
-    New-Item -ItemType Directory -Path $ArchiveBackupDirectory -Force | Out-Null
-
-    $RepositoryRoot = Split-Path -Parent $PSScriptRoot
-    Get-ChildItem -LiteralPath $PSScriptRoot -File -ErrorAction Stop | Copy-Item -Destination $ArchiveBackupDirectory -Force -ErrorAction Stop
-    Copy-Item -LiteralPath (Join-Path $RepositoryRoot 'PSSync.psm1') -Destination $ArchiveScriptRoot -Force -ErrorAction Stop
-    Copy-Item -LiteralPath (Join-Path $RepositoryRoot 'PSSync.psd1') -Destination $ArchiveScriptRoot -Force -ErrorAction Stop
-}
-
-<#
-    Main body
-
-    Loads the settings, opens the live log, archives the scripts, maps the
-    NAS, and runs each configured job. Failures are logged and reported by
-    email in the finally block.
-#>
+#+----------------------------------------------------------------------------------+
+#| Main Body - Runs The Backup                                                      |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Loads the settings, opens the log, checks the email setup, maps the NAS, closes  |
+#| Outlook, and runs each job. The finally block always cleans up, deletes old      |
+#| logs, sends the report email and records the log location.                       |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Exit code 0 on success, 1 on any failure.                                        |
+#+----------------------------------------------------------------------------------+
 try
 {
     if (-not (Test-Path -LiteralPath $SettingsPath -PathType Leaf))
@@ -878,7 +1079,7 @@ try
     Write-BackupLog ('Run mode: {0}' -f $(if ($Preview) { 'Preview (WhatIf)' } else { 'Live' }))
     Write-BackupLog ('Windows task account: {0}\{1}' -f $env:USERDOMAIN, $env:USERNAME)
     Write-BackupLog ('NAS share root: {0}' -f $Settings.NasShareRoot)
-    Write-BackupLog ('Local PSSync module: {0}' -f (Resolve-Path -LiteralPath $PSSyncModulePath).Path)
+    Write-BackupLog ('PSSync module: {0}' -f (Resolve-Path -LiteralPath $PSSyncModulePath).Path)
 
     $ExclusionFileName = if ($Settings.ContainsKey('ExclusionFile')) { [string]$Settings.ExclusionFile } else { '' }
     if ([string]::IsNullOrWhiteSpace($ExclusionFileName)) {
@@ -901,22 +1102,11 @@ try
     $EmailProblems = @(Get-EmailSetupProblems -EmailSettings $Settings['Email'] -ConfigRoot $ConfigRoot)
     if ($EmailProblems.Count -eq 0)
     {
-        Write-BackupLog ('Failure email: set up, to {0}' -f $Settings.Email.To)
+        Write-BackupLog ('Email: set up, to {0}; sends on: {1}' -f $Settings.Email.To, $(if ([string]$Settings.Email['SendOn'] -eq 'Always') { 'every run (Always)' } else { 'failures only (Failure)' }))
     }
     else
     {
         Write-BackupLog ('WARNING: Failure email is NOT set up, so a failed backup will not be reported: {0}. See "Email setup" in Backup\README.md.' -f ($EmailProblems -join '; ')) -Flush
-    }
-
-    if (-not [string]::IsNullOrWhiteSpace($NextcloudArchiveRoot)) {
-        try {
-            Copy-ScriptsToNextcloud -ArchiveRoot $NextcloudArchiveRoot
-            Write-BackupLog ('Script archive updated: {0}' -f (Join-Path $NextcloudArchiveRoot 'Scripts'))
-        }
-        catch {
-            $HadFailure = $true
-            Write-BackupLog ('SCRIPT ARCHIVE FAILURE: {0}' -f $_.Exception.Message)
-        }
     }
 
     Import-Module -Name $PSSyncModulePath -Force -ErrorAction Stop
@@ -990,25 +1180,51 @@ finally
     {
         $RetentionDays = [Math]::Max(1, [int]$Settings.LogRetentionDays)
     }
-    Remove-OldBackupLogs -Directory (Get-ArchiveLogDirectory) -RetentionDays $RetentionDays
-    Remove-OldBackupLogs -Directory $LocalLogDirectory -RetentionDays $RetentionDays
+    $LogsToKeep = 0
+    if ($null -ne $Settings -and $Settings.ContainsKey('LogsToKeep'))
+    {
+        $LogsToKeep = [Math]::Max(1, [int]$Settings.LogsToKeep)
+    }
+    Remove-OldBackupLogs -Directory (Get-ArchiveLogDirectory) -RetentionDays $RetentionDays -LogsToKeep $LogsToKeep
+    Remove-OldBackupLogs -Directory $LocalLogDirectory -RetentionDays $RetentionDays -LogsToKeep $LogsToKeep
 
-    if ($HadFailure -and -not $Preview -and $null -ne $LogPath)
+    if (-not $HadFailure)
+    {
+        Write-BackupLog 'All configured PSSync jobs completed successfully.'
+    }
+
+    #+----------------------------------------------------------------------------------+
+    #| Email.SendOn: 'Failure' (the default) emails only when a live run fails, with    |
+    #| the log attached. 'Always' also sends a summary after every successful live run. |
+    #| Preview (-WhatIf) runs never email.                                              |
+    #+----------------------------------------------------------------------------------+
+    $SendOn = 'Failure'
+    if ($null -ne $Settings -and $null -ne $Settings['Email'] -and -not [string]::IsNullOrWhiteSpace([string]$Settings.Email['SendOn']))
+    {
+        $SendOn = [string]$Settings.Email['SendOn']
+    }
+    $SendNow = (-not $Preview) -and ($null -ne $LogPath) -and ($HadFailure -or $SendOn -eq 'Always')
+
+    if ($SendNow)
     {
         Save-BackupLog
         try
         {
-            Send-FailureEmail -EmailSettings $Settings.Email -TranscriptPath $LogPath -Results $TaskResults.ToArray()
-            Write-BackupLog 'Failure email sent with the full log attached.'
+            if ($HadFailure)
+            {
+                Send-BackupEmail -EmailSettings $Settings.Email -TranscriptPath $LogPath -Results $TaskResults.ToArray()
+                Write-BackupLog 'Failure email sent with the full log attached.'
+            }
+            else
+            {
+                Send-BackupEmail -EmailSettings $Settings.Email -TranscriptPath $LogPath -Results $TaskResults.ToArray() -Succeeded
+                Write-BackupLog 'Success summary email sent.'
+            }
         }
         catch
         {
             Write-BackupLog ('EMAIL FAILURE: {0}; Detail={1}' -f $_.Exception.Message, $_.ScriptStackTrace)
         }
-    }
-    elseif (-not $HadFailure)
-    {
-        Write-BackupLog 'All configured PSSync jobs completed successfully.'
     }
 
     Write-BackupLog ('Log file: {0}' -f $LogPath) -Flush

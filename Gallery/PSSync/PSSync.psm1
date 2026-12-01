@@ -1,101 +1,102 @@
-# +----------------------------------------------------------------------------+
-# | PSSync                                                                     |
-# +----------------------------------------------------------------------------+
-# | Purpose:                                                                   |
-# | Provides file and directory synchronization functionality similar to       |
-# | rsync. PSSync synchronizes missing and newer source files to a             |
-# | destination and can optionally remove destination-only files and           |
-# | directories when -Mirror is specified.                                     |
-# |                                                                            |
-# | Responsibilities:                                                          |
-# | - Provides the PSSync synchronization command.                             |
-# | - Validates source and destination locations.                              |
-# | - Builds a synchronization plan before modifying the destination.          |
-# | - Creates destination directories required by the source.                  |
-# | - Includes hidden and system files and directories in enumeration.         |
-# | - Copies missing source files to the destination.                          |
-# | - Updates destination files when the source is newer.                      |
-# | - Leaves current destination files unchanged.                              |
-# | - Identifies destination-only files.                                       |
-# | - Optionally removes destination-only files with -Mirror.                  |
-# | - Identifies destination-only directories.                                 |
-# | - Optionally removes destination-only directories with -Mirror.            |
-# | - Supports PowerShell's standard -WhatIf functionality.                    |
-# | - Reports synchronization results and a final operation summary.           |
-# | - Provides optional ChangesOnly output to suppress no-change messages.     |
-# | - Displays progress while enumerating, analyzing, and synchronizing.       |
-# |                                                                            |
-# | Synchronization Rules:                                                     |
-# | - A source directory that does not exist in the destination is created.    |
-# | - Hidden and system source and destination items are enumerated.            |
-# | - A source file that does not exist in the destination is copied.          |
-# | - A source file newer than its destination counterpart is copied.          |
-# | - Copied and updated files retain source CreationTimeUtc and LastWriteTimeUtc.|
-# | - A source file that is the same age or older is left alone.               |
-# | - Destination-only files are retained unless -Mirror is specified.         |
-# | - Destination-only directories are retained unless -Mirror is              |
-# |   specified.                                                               |
-# | - Mirror directory cleanup is performed from the deepest directory         |
-# |   toward the destination root.                                             |
-# |                                                                            |
-# | Current Status:                                                            |
-# | - Core file synchronization is implemented and tested.                     |
-# | - Mirror file deletion is implemented and tested.                          |
-# | - Mirror directory deletion is implemented and tested.                     |
-# | - -WhatIf behavior is implemented and tested.                              |
-# | - -ChangesOnly output filtering is implemented and tested.                 |
-# | - Progress reporting is implemented for analysis and synchronization.      |
-# | - Synchronization planning is implemented.                                 |
-# | - File/directory conflict detection is implemented and tested.             |
-# | - Copy/update verification is implemented using SHA-256 hashes.            |
-# | - Verified transfers preserve source creation and last-write timestamps.     |
-# |                                                                            |
-# | Security:                                                                  |
-# | PSSync uses SHA-256, a FIPS-approved hashing algorithm, for verification   |
-# | of files transferred during synchronization. PSSync does not use MD5 or    |
-# | SHA-1 for file verification.                                               |
-# |                                                                            |
-# | - The current Pester test suite is passing.                                |
-# +----------------------------------------------------------------------------+
+#+----------------------------------------------------------------------------------+
+#| PSSync.psm1 - PSSync Directory Synchronization Module                            |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| A PowerShell directory synchronization utility modeled on rsync. It makes a      |
+#| destination directory tree match a source tree: missing and newer files are      |
+#| copied, every copy is verified with SHA-256, and, with -Mirror, anything on the  |
+#| destination that is no longer in the source is removed.                          |
+#|                                                                                  |
+#| What It Does:                                                                    |
+#| - Walks the source and destination trees, including hidden and system items.     |
+#| - Applies rsync-style exclusion patterns from a text file (-ExcludeFrom).        |
+#| - Builds a complete plan (create, copy, update, leave alone, delete) before      |
+#|   changing anything.                                                             |
+#| - Copies files missing from the destination and updates files whose source is    |
+#|   newer (by LastWriteTimeUtc).                                                   |
+#| - Hashes each source file while copying it, then hashes the destination copy and |
+#|   compares the two.                                                              |
+#| - Gives verified copies the source creation and last-write times.                |
+#| - With -Mirror, deletes destination-only files and directories, deepest first.   |
+#| - With -DeleteExcluded (requires -Mirror), also deletes destination items that   |
+#|   match an exclusion pattern.                                                    |
+#| - Supports -WhatIf previews and -ChangesOnly output, and reports a final         |
+#|   summary.                                                                       |
+#| - With -Verbose, writes COPYING, PROGRESS and VERIFYING lines for each transfer. |
+#|                                                                                  |
+#| What It Does Not Do:                                                             |
+#| - Does not compare file contents to decide what to copy; only timestamps are     |
+#|   compared.                                                                      |
+#| - Does not copy NTFS permissions, alternate data streams, or file attributes.    |
+#| - Does not follow a file that is open for writing by another program; such files |
+#|   are deferred to the next run.                                                  |
+#| - Does not take Volume Shadow Copy snapshots or image disks.                     |
+#| - Does not keep old versions; the destination is a single current copy.          |
+#|                                                                                  |
+#| How It Works:                                                                    |
+#| Both trees are enumerated once into memory and indexed by relative path, so      |
+#| planning makes no further file-system calls per item. The plan is then either    |
+#| reported (-WhatIf) or executed. Each copy uses buffered .NET streams, hashing    |
+#| the bytes as they are read so the source is read only once.                      |
+#|                                                                                  |
+#| Requirements:                                                                    |
+#| - Windows PowerShell 5.1 or later (PowerShell 7 also works).                     |
+#| - Read access to the source and read/write access to the destination.            |
+#| - Pester 3.4.0 to run the included tests.                                        |
+#|                                                                                  |
+#| Restrictions:                                                                    |
+#| - Windows PowerShell 5.1 cannot open paths of 260 characters or more; such files |
+#|   are reported as errors.                                                        |
+#| - The destination cannot be the source or inside it.                             |
+#| - A file and a directory with the same relative path on the two sides is a       |
+#|   conflict and stops the run before any change.                                  |
+#|                                                                                  |
+#| Exported Commands:                                                               |
+#| - PSSync                                                                         |
+#|                                                                                  |
+#| Security:                                                                        |
+#| Uses SHA-256 (a FIPS-approved algorithm) for verification; MD5 and SHA-1 are not |
+#| used. PSSync does not claim FIPS 140 certification.                              |
+#+----------------------------------------------------------------------------------+
 
 Set-StrictMode -Version Latest
 
 
-# +----------------------------------------------------------------------------+
-# | Get-PSSyncRelativePath                                                     |
-# +----------------------------------------------------------------------------+
-# | Purpose:                                                                   |
-# | Determines the path of a file or directory relative to a specified         |
-# | root directory.                                                            |
-# |                                                                            |
-# | Responsibilities:                                                          |
-# | - Normalize the supplied root directory path.                              |
-# | - Verify that the supplied item is located within the root directory.      |
-# | - Return the item's path relative to the root directory.                   |
-# |                                                                            |
-# | Inputs:                                                                    |
-# | SourcePath As String                                                       |
-# | - The root directory path.                                                 |
-# |                                                                            |
-# | FilePath As String                                                         |
-# | - The full path of the file or directory.                                  |
-# |                                                                            |
-# | Outputs:                                                                   |
-# | Returns the item path relative to SourcePath.                              |
-# |                                                                            |
-# | State Changes:                                                             |
-# | - Does not modify files, directories, or other persistent state.           |
-# |                                                                            |
-# | Usage:                                                                     |
-# | $RelativePath = Get-PSSyncRelativePath $SourcePath $tmpFile.FullName       |
-# |                                                                            |
-# | Error Handling:                                                            |
-# | Generates a terminating error if FilePath is not located beneath           |
-# | SourcePath.                                                                |
-#                                                                          |
-# | Limitations:                                                               |
-# | - SourcePath and FilePath must belong to the same file-system tree.        |
-# +----------------------------------------------------------------------------+
+#+----------------------------------------------------------------------------------+
+#| Get-PSSyncRelativePath - Returns A Path Relative To A Root                       |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Works out the path of a file or directory relative to a root directory, so       |
+#| source and destination items can be matched by the same key.                     |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Normalizes the root so it ends with one separator.                             |
+#| - Checks that the item is inside the root.                                       |
+#| - Returns the part of the path after the root.                                   |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| SourcePath As String                                                             |
+#| - The root directory.                                                            |
+#|                                                                                  |
+#| FilePath As String                                                               |
+#| - The full path of the file or directory.                                        |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns the relative path as a string, without a leading separator.              |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None.                                                                          |
+#|                                                                                  |
+#| Usage:                                                                           |
+#| $RelativePath = Get-PSSyncRelativePath $SourcePath $tmpFile.FullName             |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| Throws a terminating error if FilePath is not beneath SourcePath.                |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Comparison is case-insensitive, as on Windows.                                 |
+#| - Both paths must use the same form (both mapped-drive or both UNC).             |
+#+----------------------------------------------------------------------------------+
 function Get-PSSyncRelativePath
 {
     param(
@@ -117,6 +118,31 @@ function Get-PSSyncRelativePath
     throw "The file path is not located within the specified root directory: $FilePath"
 }
 
+#+----------------------------------------------------------------------------------+
+#| ConvertTo-PSSyncGlobRegex - Converts A Glob Pattern To A Regex                   |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Turns one rsync-style glob pattern into the equivalent regular expression text.  |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Escapes regex special characters.                                              |
+#| - Converts ** to "any number of path components".                                |
+#| - Converts * to "anything within one component" and ? to "one character".        |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| Pattern As String                                                                |
+#| - The glob, already stripped of any leading / and trailing /.                    |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns the regex text without ^ and $ anchors; the caller adds them.            |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None.                                                                          |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Character classes such as [abc] are matched literally, not as sets.            |
+#| - Paths are compared with / separators; callers convert \ to /.                  |
+#+----------------------------------------------------------------------------------+
 function ConvertTo-PSSyncGlobRegex
 {
     param([Parameter(Mandatory = $true)][string]$Pattern)
@@ -129,6 +155,43 @@ function ConvertTo-PSSyncGlobRegex
     return $Regex
 }
 
+#+----------------------------------------------------------------------------------+
+#| Test-PSSyncExcludedPath - Tests A Path Against The Exclusion Patterns            |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Decides whether one file or directory matches any exclusion pattern.             |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Skips blank lines and # comments.                                              |
+#| - Treats a leading / as "anchored to the root" and a trailing / as "directories  |
+#|   only".                                                                         |
+#| - Matches a pattern without a / against each path component, at any depth.       |
+#| - Matches a pattern with a / against the whole relative path.                    |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| RelativePath As String                                                           |
+#| - The item path relative to the tree root.                                       |
+#|                                                                                  |
+#| Patterns As IEnumerable                                                          |
+#| - The lines of the exclusion file (may be empty).                                |
+#|                                                                                  |
+#| IsDirectory As Boolean                                                           |
+#| - True when the item is a directory.                                             |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns $true when the item is excluded, otherwise $false.                       |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None.                                                                          |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Matching is case-insensitive.                                                  |
+#| - There is no "include" (!) pattern to re-include something excluded.            |
+#|                                                                                  |
+#| Design Notes:                                                                    |
+#| A directory that matches is excluded with everything in it, because the tree     |
+#| walk never enters it.                                                            |
+#+----------------------------------------------------------------------------------+
 function Test-PSSyncExcludedPath
 {
     param(
@@ -188,26 +251,47 @@ function Test-PSSyncExcludedPath
     return $false
 }
 
-<#
-    Get-PSSyncTree
-
-    What it does:
-        Walks a directory tree (including hidden and system items) and
-        returns its files and directories, skipping anything that matches
-        an exclusion pattern. Excluded directories are not walked into.
-
-    Passed in:
-        RootPath           Root directory to walk.
-        ExclusionPatterns  Exclusion pattern lines (may be empty).
-        TreeLabel          'SOURCE' or 'DESTINATION', for progress output.
-        CollectExcluded    Also return the excluded items themselves
-                           (used by -DeleteExcluded on the destination).
-
-    Passed out:
-        Object with Files, Directories, ExcludedCount, and ExcludedItems
-        (the excluded files and top-level excluded directories; empty
-        unless CollectExcluded is given).
-#>
+#+----------------------------------------------------------------------------------+
+#| Get-PSSyncTree - Enumerates A Directory Tree                                     |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Walks a directory tree once and returns its files and directories, leaving out   |
+#| anything excluded.                                                               |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Lists hidden and system items as well as normal ones.                          |
+#| - Skips excluded items and does not walk into excluded directories.              |
+#| - Writes EXCLUDED lines and a PROGRESS line every 100 items.                     |
+#| - Optionally collects the excluded items (for -DeleteExcluded).                  |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| RootPath As String                                                               |
+#| - The directory to walk.                                                         |
+#|                                                                                  |
+#| ExclusionPatterns As IEnumerable                                                 |
+#| - Exclusion pattern lines (may be empty).                                        |
+#|                                                                                  |
+#| TreeLabel As String                                                              |
+#| - SOURCE or DESTINATION, used in messages.                                       |
+#|                                                                                  |
+#| CollectExcluded As Switch                                                        |
+#| - Also return the excluded files and top-level excluded directories.             |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns an object with Files, Directories, ExcludedCount and ExcludedItems       |
+#| (empty unless CollectExcluded is given).                                         |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None. Read only.                                                               |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| A directory that cannot be read throws a terminating error, which stops the run  |
+#| before any change.                                                               |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Junctions and symbolic links to directories are followed like normal           |
+#|   directories.                                                                   |
+#+----------------------------------------------------------------------------------+
 function Get-PSSyncTree
 {
     param(
@@ -270,36 +354,33 @@ function Get-PSSyncTree
 }
 
 
-# +----------------------------------------------------------------------------+
-# | Get-PSSyncFileHash                                                         |
-# +----------------------------------------------------------------------------+
-# | Purpose:                                                                   |
-# | Calculates the SHA-256 hash of a file using the runtime SHA-256 provider.  |
-# |                                                                            |
-# | Responsibilities:                                                          |
-# | - Open the specified file for read access.                                 |
-# | - Calculate its SHA-256 hash.                                              |
-# | - Return the hash as a hexadecimal string.                                 |
-# |                                                                            |
-# | Inputs:                                                                    |
-# | FilePath As String                                                         |
-# | - The full path of the file to hash.                                      |
-# |                                                                            |
-# | Outputs:                                                                   |
-# | Returns the SHA-256 hash as a hexadecimal string.                          |
-# |                                                                            |
-# | State Changes:                                                             |
-# | - Does not modify the source file.                                        |
-# |                                                                            |
-# | Usage:                                                                     |
-# | $Hash = Get-PSSyncFileHash $FilePath                                       |
-# |                                                                            |
-# | Error Handling:                                                            |
-# | - File and cryptographic errors are allowed to terminate the caller.       |
-# |                                                                            |
-# | Limitations:                                                               |
-# | - Requires a .NET runtime with SHA-256 support.                            |
-# +----------------------------------------------------------------------------+
+#+----------------------------------------------------------------------------------+
+#| Get-PSSyncFileHash - Calculates The SHA-256 Hash Of A File                       |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Returns the SHA-256 hash of a file for transfer verification.                    |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Opens the file read-only (others may still read it).                           |
+#| - Hashes the whole file.                                                         |
+#| - Releases the file and the hash object.                                         |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| FilePath As String                                                               |
+#| - The full path of the file.                                                     |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns the hash as 64 upper-case hexadecimal characters.                        |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None.                                                                          |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| File access errors are thrown to the caller.                                     |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Reads the entire file, so large files take time.                               |
+#+----------------------------------------------------------------------------------+
 function Get-PSSyncFileHash
 {
     param(
@@ -326,11 +407,12 @@ function Get-PSSyncFileHash
     }
     finally
     {
-        # PowerShell comparison note:
-        # $null is intentionally placed on the left side of these comparisons.
-        # This avoids collection comparison behavior and is the recommended
-        # PowerShell form, even though traditional coding practice often puts
-        # the known value on the left.
+        #+----------------------------------------------------------------------------------+
+        #| PowerShell comparison note: $null is intentionally placed on the left side of    |
+        #| these comparisons. This avoids collection comparison behavior and is the         |
+        #| recommended PowerShell form, even though traditional coding practice often puts  |
+        #| the known value on the left.                                                     |
+        #+----------------------------------------------------------------------------------+
         if ($null -ne $HashAlgorithm)
         {
             $HashAlgorithm.Dispose()
@@ -343,6 +425,31 @@ function Get-PSSyncFileHash
     }
 }
 
+#+----------------------------------------------------------------------------------+
+#| Test-PSSyncFileTransient - Tests Whether An Error Is Temporary                   |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Decides whether a file error is the kind that should be retried on the next run  |
+#| (deferred) rather than counted as an error.                                      |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Checks the exception and its inner exceptions.                                 |
+#| - Recognizes "file not found", "path not found", "in use by another process" and |
+#|   lock violations.                                                               |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| Exception As Exception                                                           |
+#| - The error that occurred.                                                       |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns $true for a temporary error, otherwise $false.                           |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - None.                                                                          |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Relies on Windows error codes and English message text.                        |
+#+----------------------------------------------------------------------------------+
 function Test-PSSyncFileTransient
 {
     param([Parameter(Mandatory = $true)][System.Exception]$Exception)
@@ -368,41 +475,35 @@ function Test-PSSyncFileTransient
 }
 
 
-# +----------------------------------------------------------------------------+
-# | Test-PSSyncHashing                                                        |
-# +----------------------------------------------------------------------------+
-# | Purpose:                                                                   |
-# | Verifies that PSSync's SHA-256 hashing mechanism is available and          |
-# | produces the expected result before synchronization modifies the          |
-# | destination.                                                              |
-# |                                                                            |
-# | Responsibilities:                                                          |
-# | - Create a temporary test file.                                           |
-# | - Hash known test data using the same helper used for synchronization.     |
-# | - Compare the result to the known SHA-256 value.                           |
-# | - Remove the temporary test file.                                         |
-# |                                                                            |
-# | Inputs:                                                                    |
-# | - None.                                                                    |
-# |                                                                            |
-# | Outputs:                                                                   |
-# | Returns $true when the hashing self-test succeeds.                         |
-# |                                                                            |
-# | State Changes:                                                             |
-# | - Creates and removes one temporary test file.                             |
-# | - Does not modify the source or destination directories.                   |
-# |                                                                            |
-# | Usage:                                                                     |
-# | $HashingReady = Test-PSSyncHashing                                         |
-# |                                                                            |
-# | Error Handling:                                                            |
-# | - Throws when the SHA-256 implementation is unavailable or produces an     |
-# |   unexpected result.                                                       |
-# |                                                                            |
-# | Limitations:                                                               |
-# | - The self-test verifies the hashing mechanism but cannot predict future   |
-# |   file-access failures.                                                    |
-# +----------------------------------------------------------------------------+
+#+----------------------------------------------------------------------------------+
+#| Test-PSSyncHashing - Runs The SHA-256 Self-Test                                  |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Confirms SHA-256 hashing works correctly before a run is allowed to change the   |
+#| destination.                                                                     |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Writes a temporary file containing "abc".                                      |
+#| - Hashes it with Get-PSSyncFileHash.                                             |
+#| - Compares the result with the published SHA-256 value for "abc".                |
+#| - Removes the temporary file.                                                    |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| None.                                                                            |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns $true when the self-test passes.                                         |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Creates and deletes one temporary file in the user's temp folder.              |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| Throws a terminating error, before any synchronization change, if hashing is     |
+#| unavailable or wrong.                                                            |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Proves the hashing code works; it cannot predict later file access problems.   |
+#+----------------------------------------------------------------------------------+
 function Test-PSSyncHashing
 {
     $TestFilePath = Join-Path -Path ([System.IO.Path]::GetTempPath()) `
@@ -438,36 +539,52 @@ function Test-PSSyncHashing
 }
 
 
-<#
-    Copy-PSSyncFile
-
-    What it does:
-        Copies one file with buffered .NET streams, calculating the source
-        SHA-256 hash from the same bytes as they are copied, so the source
-        is read only once. Then checks that the source did not change while
-        it was being copied (same length and last-write time as when the
-        copy started), hashes the destination, and compares the two hashes.
-        On success the destination gets the source creation and last-write
-        times.
-
-        Verbose output (only shown when PSSync is run with -Verbose):
-            COPYING: <file> (<bytes> bytes)     or UPDATING:, before the copy
-            PROGRESS: <file> ...                about every 10 seconds
-            VERIFYING: <file> (<bytes> bytes)   before the destination hash
-
-    Passed in:
-        SourceFile As FileInfo         The source file to copy.
-        DestinationFilePath As String  The full destination path.
-        Operation As String            'Copying' or 'Updating', for progress.
-
-    Passed out:
-        $true when the copy is complete and verified.
-        $false when the source changed during the copy (deferred; the
-        destination is marked old so it is retried next run, and
-        $script:LastCopyWasDeferred is $true) or when the destination hash
-        does not match (reported as an error).
-        File-access errors are thrown to the caller.
-#>
+#+----------------------------------------------------------------------------------+
+#| Copy-PSSyncFile - Copies And Verifies One File                                   |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Copies one file to the destination and proves the copy is identical to the       |
+#| source.                                                                          |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Copies with buffered .NET streams, hashing the source bytes as they are read.  |
+#| - Opens the destination in a way that also replaces hidden files (dot-files on   |
+#|   NAS shares).                                                                   |
+#| - Checks the source size and last-write time did not change during the copy.     |
+#| - Hashes the destination and compares it with the source hash.                   |
+#| - Gives the destination the source creation and last-write times.                |
+#| - With -Verbose, writes COPYING/UPDATING, PROGRESS (about every 10 seconds) and  |
+#|   VERIFYING lines.                                                               |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| SourceFile As FileInfo                                                           |
+#| - The source file.                                                               |
+#|                                                                                  |
+#| DestinationFilePath As String                                                    |
+#| - The full destination path.                                                     |
+#|                                                                                  |
+#| Operation As String                                                              |
+#| - "Copying" or "Updating", used in progress output.                              |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns $true when the copy is complete and verified. Returns $false when the    |
+#| source changed during the copy (deferred; $script:LastCopyWasDeferred is $true)  |
+#| or when the hashes differ (an error).                                            |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Creates or replaces the destination file.                                      |
+#| - When deferred, sets the destination time to 1970 so the next run copies it     |
+#|   again.                                                                         |
+#| - Never modifies the source.                                                     |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| File access errors are thrown to the caller, which decides between error and     |
+#| deferral.                                                                        |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Reads the source once and the destination once.                                |
+#| - Does not copy attributes, permissions or alternate data streams.               |
+#+----------------------------------------------------------------------------------+
 function Copy-PSSyncFile
 {
     param(
@@ -507,14 +624,13 @@ function Copy-PSSyncFile
             [System.IO.FileShare]::Read
         )
 
-        <#
-            OpenOrCreate and then truncate, rather than FileMode Create:
-            Windows refuses to replace an existing file that is hidden or
-            system with Create ("Access denied"). Many NAS shares mark files
-            whose names start with a dot as hidden, so Create fails on the
-            second copy of files such as .gitignore. Truncating the opened
-            file replaces its contents without that check.
-        #>
+        #+----------------------------------------------------------------------------------+
+        #| OpenOrCreate and then truncate, rather than FileMode Create: Windows refuses to  |
+        #| replace an existing file that is hidden or system with Create ("Access denied"). |
+        #| Many NAS shares mark files whose names start with a dot as hidden, so Create     |
+        #| fails on the second copy of files such as .gitignore. Truncating the opened file |
+        #| replaces its contents without that check.                                        |
+        #+----------------------------------------------------------------------------------+
         $DestinationStream = [System.IO.File]::Open(
             $DestinationFilePath,
             [System.IO.FileMode]::OpenOrCreate,
@@ -581,9 +697,9 @@ function Copy-PSSyncFile
         }
     }
 
-    <#
-        The source must be exactly as it was when the copy started.
-    #>
+    #+----------------------------------------------------------------------------------+
+    #| The source must be exactly as it was when the copy started.                      |
+    #+----------------------------------------------------------------------------------+
     $SourceFile.Refresh()
     if ($SourceFile.Length -ne $SourceLength -or $BytesCopied -ne $SourceLength -or $SourceFile.LastWriteTimeUtc -ne $SourceLastWriteTimeUtc)
     {
@@ -625,80 +741,66 @@ function Copy-PSSyncFile
 }
 
 
-# +----------------------------------------------------------------------------+
-# | PSSync                                                                     |
-# +----------------------------------------------------------------------------+
-# | Purpose:                                                                   |
-# | Synchronizes files and directories from a source location to a             |
-# | destination location.                                                      |
-# |                                                                            |
-# | Responsibilities:                                                          |
-# | - Validate the source and destination locations.                           |
-# | - Build a complete synchronization plan before making changes.             |
-# | - Determine required destination directories.                              |
-# | - Determine missing, newer, and unchanged files.                           |
-# | - Determine destination-only files and directories.                        |
-# | - Calculate source hashes while copying (each source file is read once).  |
-# | - Verify SHA-256 hashing before modifying the destination.                 |
-# | - Execute the synchronization plan when not in WhatIf mode.                |
-# | - Report the synchronization plan when in WhatIf mode.                     |
-# | - Report a final synchronization summary.                                  |
-# |                                                                            |
-# | Inputs:                                                                    |
-# | Source As String                                                           |
-# | - The root source directory.                                               |
-# |                                                                            |
-# | Destination As String                                                      |
-# | - The root destination directory.                                          |
-# |                                                                            |
-# | Mirror As Switch                                                           |
-# | - When specified, destination-only files and directories are removed.      |
-# | - When omitted, destination-only items are retained.                       |
-# |                                                                            |
-# | WhatIf                                                                     |
-# | - When specified, displays what would happen without modifying files       |
-# |   or directories.                                                          |
-# |                                                                            |
-# | DeleteExcluded As Switch                                                   |
-# | - Requires -Mirror. Destination items that match an exclusion pattern are  |
-# |   deleted (excluded directories with everything in them), like rsync's     |
-# |   --delete-excluded. Without it, excluded destination items are kept.      |
-# |                                                                            |
-# | ChangesOnly As Switch                                                      |
-# | - When specified, suppresses per-item messages for files that require      |
-# |   no action.                                                               |
-# | - Normal execution suppresses UNCHANGED messages.                          |
-# | - WhatIf execution suppresses WOULD LEAVE ALONE messages.                  |
-# | - Does not change synchronization behavior or summary counts.              |
-# |                                                                            |
-# | Outputs:                                                                   |
-# | Normal execution reports operations actually performed.                    |
-# | WhatIf execution reports operations that would be performed.               |
-# | ChangesOnly affects output detail only; it does not affect the plan.       |
-# |                                                                            |
-# | State Changes:                                                             |
-# | - Normal execution may create, copy, update, or delete file-system         |
-# |   objects according to the synchronization plan.                           |
-# | - WhatIf execution does not modify the file system.                        |
-# |                                                                            |
-# | Usage:                                                                     |
-# | PSSync "C:\Source" "D:\Destination"                                        |
-# | PSSync "C:\Source" "D:\Destination" -Mirror                                |
-# | PSSync "C:\Source" "D:\Destination" -Mirror -WhatIf                        |
-# | PSSync "C:\Source" "D:\Destination" -Mirror -ExcludeFrom X -DeleteExcluded |
-# | PSSync "C:\Source" "D:\Destination" -ChangesOnly                           |
-# |                                                                            |
-# | Error Handling:                                                            |
-# | Source validation errors generate terminating errors. File-system          |
-# | operation errors are reported and included in the final error count.       |
-# |                                                                            |
-# | Limitations:                                                               |
-# | - File synchronization decisions are based on LastWriteTimeUtc.            |
-# | - Verified transfers preserve CreationTimeUtc and LastWriteTimeUtc.          |
-# | - File contents are verified with SHA-256 after copy/update.               |
-# | - Exclusions are supported from a text file with -ExcludeFrom.             |
-# | - External logging is not currently supported.                             |
-# +----------------------------------------------------------------------------+
+#+----------------------------------------------------------------------------------+
+#| PSSync - Synchronizes A Destination Directory With A Source                      |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| The exported command. Makes a destination tree match a source tree, verifying    |
+#| every transferred file.                                                          |
+#|                                                                                  |
+#| Responsibilities:                                                                |
+#| - Validates the source, the destination and the option combination.              |
+#| - Runs the SHA-256 self-test.                                                    |
+#| - Enumerates both trees, applying exclusions.                                    |
+#| - Builds the full plan, then reports it (-WhatIf) or executes it.                |
+#| - Reports each change and a final summary.                                       |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| Source As String                                                                 |
+#| - The source directory.                                                          |
+#|                                                                                  |
+#| Destination As String                                                            |
+#| - The destination directory; created if missing.                                 |
+#|                                                                                  |
+#| Mirror As Switch                                                                 |
+#| - Delete destination-only files and directories.                                 |
+#|                                                                                  |
+#| ExcludeFrom As String                                                            |
+#| - Text file of exclusion patterns.                                               |
+#|                                                                                  |
+#| DeleteExcluded As Switch                                                         |
+#| - With -Mirror, also delete destination items that match an exclusion.           |
+#|                                                                                  |
+#| ChangesOnly As Switch                                                            |
+#| - Do not list unchanged files.                                                   |
+#|                                                                                  |
+#| WhatIf, Verbose                                                                  |
+#| - Standard PowerShell common parameters.                                         |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Writes one line per change (COPIED, UPDATED, DELETED and so on), then a summary  |
+#| block with counts. Returns nothing to the pipeline.                              |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Creates, copies, updates and (with -Mirror) deletes destination items.         |
+#| - With -WhatIf, changes nothing.                                                 |
+#| - Never modifies the source.                                                     |
+#|                                                                                  |
+#| Usage:                                                                           |
+#| PSSync "C:\Source" "D:\Destination"                                              |
+#| PSSync "C:\Source" "D:\Destination" -Mirror -WhatIf                              |
+#| PSSync "C:\Source" "D:\Destination" -Mirror -ExcludeFrom .\Exclusions.txt        |
+#|     -DeleteExcluded                                                              |
+#|                                                                                  |
+#| Error Handling:                                                                  |
+#| Validation errors and unreadable directories stop the run before any change.     |
+#| Individual file failures are reported, counted in Errors, and the run continues. |
+#| Temporary failures are counted as deferred.                                      |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Decides what to copy by LastWriteTimeUtc only.                                 |
+#| - See the module header for further restrictions.                                |
+#+----------------------------------------------------------------------------------+
 function PSSync
 {
     <#
@@ -826,9 +928,9 @@ function PSSync
         throw "PSSync SHA-256 verification self-test failed."
     }
 
-# +----------------------------------------------------------------------------+
-# | Enumerate Source                                                           |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| Enumerate Source                                                                 |
+    #+----------------------------------------------------------------------------------+
 
     $ExclusionPatterns = @()
     if (-not [string]::IsNullOrWhiteSpace($ExcludeFrom))
@@ -849,9 +951,9 @@ function PSSync
     $ExcludedCount = [int]$SourceTree.ExcludedCount
     Write-Progress -Activity "PSSync" -Status ("Enumerating source tree... {0} files, {1} directories" -f $SourceFiles.Count, $SourceDirectories.Count)
 
-# +----------------------------------------------------------------------------+
-# | Enumerate Destination                                                      |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| Enumerate Destination                                                            |
+    #+----------------------------------------------------------------------------------+
     $DestinationFiles = New-Object 'System.Collections.Generic.List[System.IO.FileInfo]'
     $DestinationDirectories = New-Object 'System.Collections.Generic.List[System.IO.DirectoryInfo]'
     $ExcludedToDelete = New-Object 'System.Collections.Generic.List[System.IO.FileSystemInfo]'
@@ -867,23 +969,22 @@ function PSSync
         Write-Progress -Activity "PSSync" -Status ("Enumerating destination tree... {0} files, {1} directories" -f $DestinationFiles.Count, $DestinationDirectories.Count)
     }
 
-# +----------------------------------------------------------------------------+
-# | Determine Workload                                                         |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| Determine Workload                                                               |
+    #+----------------------------------------------------------------------------------+
     $TotalFileCount = $SourceFiles.Count + $DestinationFiles.Count
     $TotalDirectoryCount = $SourceDirectories.Count + $DestinationDirectories.Count
 
     Write-Progress -Activity "PSSync" -Status "Determining workload..."
     Start-Sleep -Milliseconds 100
 
-# +----------------------------------------------------------------------------+
-# | Synchronization Plan                                                       |
-# +----------------------------------------------------------------------------+
-    <#
-        Plan lists. Generic lists grow in place; a PowerShell array is
-        copied in full every time an item is added, which gets slower and
-        slower on large trees.
-    #>
+    #+----------------------------------------------------------------------------------+
+    #| Synchronization Plan                                                             |
+    #+----------------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| Plan lists. Generic lists grow in place; a PowerShell array is copied in full    |
+    #| every time an item is added, which gets slower and slower on large trees.        |
+    #+----------------------------------------------------------------------------------+
     $DirectoriesToCreate = New-Object 'System.Collections.Generic.List[string]'
     $FilesToCopy = New-Object 'System.Collections.Generic.List[object]'
     $FilesToUpdate = New-Object 'System.Collections.Generic.List[object]'
@@ -891,12 +992,12 @@ function PSSync
     $FilesToDelete = New-Object 'System.Collections.Generic.List[object]'
     $DirectoriesToDelete = New-Object 'System.Collections.Generic.List[object]'
 
-    <#
-        Lookup tables, keyed by relative path (case-insensitive, as on
-        Windows and SMB shares). Built once from the trees already
-        enumerated, so the plan never has to ask the source or destination
-        (often a NAS over the network) about each item again.
-    #>
+    #+----------------------------------------------------------------------------------+
+    #| Lookup tables, keyed by relative path (case-insensitive, as on Windows and SMB   |
+    #| shares). Built once from the trees already enumerated, so the plan never has to  |
+    #| ask the source or destination (often a NAS over the network) about each item     |
+    #| again.                                                                           |
+    #+----------------------------------------------------------------------------------+
     $SourceFileSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $SourceDirectorySet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $DestinationFileMap = [System.Collections.Generic.Dictionary[string, System.IO.FileInfo]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -933,9 +1034,9 @@ function PSSync
 
     $AnalysisUpdateInterval = 100
 
-# +----------------------------------------------------------------------------+
-# | File / Directory Conflict Detection                                        |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| File / Directory Conflict Detection                                              |
+    #+----------------------------------------------------------------------------------+
     Write-Progress -Activity "PSSync" -Status "Checking for file/directory conflicts..."
 
     foreach ($tmpFile in $SourceFiles)
@@ -960,9 +1061,9 @@ function PSSync
         }
     }
 
-# +----------------------------------------------------------------------------+
-# | Build Synchronization Plan                                                 |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| Build Synchronization Plan                                                       |
+    #+----------------------------------------------------------------------------------+
     Write-Progress -Activity "PSSync" -Status "Analyzing source and destination..." -PercentComplete 0
 
     if (-not $DestinationExists)
@@ -1006,11 +1107,11 @@ function PSSync
         $RelativePath = Get-PSSyncRelativePath $SourcePath $tmpFile.FullName
         $DestinationFilePath = Join-Path -Path $DestinationPath -ChildPath $RelativePath
 
-        <#
-            The source hash is no longer calculated here. It is calculated
-            while the file is copied, so unchanged files are never read and
-            new or newer files are read only once.
-        #>
+        #+----------------------------------------------------------------------------------+
+        #| The source hash is no longer calculated here. It is calculated while the file is |
+        #| copied, so unchanged files are never read and new or newer files are read only   |
+        #| once.                                                                            |
+        #+----------------------------------------------------------------------------------+
         if (-not $DestinationFileMap.ContainsKey($RelativePath))
         {
             $FilesToCopy.Add([PSCustomObject]@{
@@ -1133,9 +1234,9 @@ function PSSync
     Start-Sleep -Milliseconds 100
     Write-Progress -Activity "PSSync" -Completed
 
-# +----------------------------------------------------------------------------+
-# | WhatIf Reporting                                                           |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| WhatIf Reporting                                                                 |
+    #+----------------------------------------------------------------------------------+
     if ($WhatIfPreference)
     {
         foreach ($tmpDirectory in $DirectoriesToCreate)
@@ -1217,9 +1318,9 @@ function PSSync
         return
     }
 
-# +----------------------------------------------------------------------------+
-# | Directory Creation                                                         |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| Directory Creation                                                               |
+    #+----------------------------------------------------------------------------------+
     $TotalExecutionOperationCount = $DirectoriesToCreate.Count + $FilesToCopy.Count + $FilesToUpdate.Count + $FilesToLeaveAlone.Count + $FilesToDelete.Count + $DirectoriesToDelete.Count + $ExcludedToDelete.Count
     $CompletedExecutionOperationCount = 0
 
@@ -1245,9 +1346,9 @@ function PSSync
         }
     }
 
-# +----------------------------------------------------------------------------+
-# | File Copying                                                               |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| File Copying                                                                     |
+    #+----------------------------------------------------------------------------------+
     foreach ($tmpFile in $FilesToCopy)
     {
         $RelativePath = $tmpFile.RelativePath
@@ -1280,15 +1381,15 @@ function PSSync
             $CompletedExecutionOperationCount = $CompletedExecutionOperationCount + 1
             Write-Progress -Activity "PSSync" -Status "Failed: $RelativePath" -PercentComplete ([int](($CompletedExecutionOperationCount / $TotalExecutionOperationCount) * 100))
 
-            <#
-                A file that is locked or disappeared (for example in use by
-                another program) is deferred to the next run, not an error.
-            #>
-            <#
-                Windows PowerShell 5.1 cannot open a path of MAX_PATH (260)
-                characters or more. That is permanent, so it is an error,
-                not a deferred file that would be skipped every run.
-            #>
+            #+----------------------------------------------------------------------------------+
+            #| A file that is locked or disappeared (for example in use by another program) is  |
+            #| deferred to the next run, not an error.                                          |
+            #+----------------------------------------------------------------------------------+
+            #+----------------------------------------------------------------------------------+
+            #| Windows PowerShell 5.1 cannot open a path of MAX_PATH (260) characters or more.  |
+            #| That is permanent, so it is an error, not a deferred file that would be skipped  |
+            #| every run.                                                                       |
+            #+----------------------------------------------------------------------------------+
             if ($DestinationFilePath.Length -ge 260 -or $tmpFile.SourceFile.FullName.Length -ge 260)
             {
                 $ErrorCount = $ErrorCount + 1
@@ -1308,9 +1409,9 @@ function PSSync
         }
     }
 
-# +----------------------------------------------------------------------------+
-# | File Updates                                                               |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| File Updates                                                                     |
+    #+----------------------------------------------------------------------------------+
     foreach ($tmpFile in $FilesToUpdate)
     {
         try
@@ -1340,11 +1441,11 @@ function PSSync
             $CompletedExecutionOperationCount = $CompletedExecutionOperationCount + 1
             Write-Progress -Activity "PSSync" -Status "Failed: $($tmpFile.RelativePath)" -PercentComplete ([int](($CompletedExecutionOperationCount / $TotalExecutionOperationCount) * 100))
 
-            <#
-                Windows PowerShell 5.1 cannot open a path of MAX_PATH (260)
-                characters or more. That is permanent, so it is an error,
-                not a deferred file that would be skipped every run.
-            #>
+            #+----------------------------------------------------------------------------------+
+            #| Windows PowerShell 5.1 cannot open a path of MAX_PATH (260) characters or more.  |
+            #| That is permanent, so it is an error, not a deferred file that would be skipped  |
+            #| every run.                                                                       |
+            #+----------------------------------------------------------------------------------+
             if ($tmpFile.DestinationFilePath.Length -ge 260 -or $tmpFile.SourceFile.FullName.Length -ge 260)
             {
                 $ErrorCount = $ErrorCount + 1
@@ -1364,9 +1465,9 @@ function PSSync
         }
     }
 
-# +----------------------------------------------------------------------------+
-# | Unchanged Files                                                            |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| Unchanged Files                                                                  |
+    #+----------------------------------------------------------------------------------+
     foreach ($RelativePath in $FilesToLeaveAlone)
     {
         $UnchangedCount = $UnchangedCount + 1
@@ -1380,16 +1481,16 @@ function PSSync
         Write-Progress -Activity "PSSync" -Status "Unchanged: $RelativePath" -PercentComplete ([int](($CompletedExecutionOperationCount / $TotalExecutionOperationCount) * 100))
     }
 
-# +----------------------------------------------------------------------------+
-# | Mirror File Deletion                                                       |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| Mirror File Deletion                                                             |
+    #+----------------------------------------------------------------------------------+
     if ($Mirror)
     {
-        <#
-            -DeleteExcluded: remove excluded destination items first, so a
-            destination-only directory that held only excluded items is
-            empty when the directory deletions below run.
-        #>
+        #+----------------------------------------------------------------------------------+
+        #| -DeleteExcluded: remove excluded destination items first, so a destination-only  |
+        #| directory that held only excluded items is empty when the directory deletions    |
+        #| below run.                                                                       |
+        #+----------------------------------------------------------------------------------+
         foreach ($tmpItem in $ExcludedToDelete)
         {
             $RelativePath = Get-PSSyncRelativePath $DestinationPath $tmpItem.FullName
@@ -1476,9 +1577,9 @@ function PSSync
         Write-Progress -Activity "PSSync" -Completed
     }
 
-# +----------------------------------------------------------------------------+
-# | Final Summary                                                              |
-# +----------------------------------------------------------------------------+
+    #+----------------------------------------------------------------------------------+
+    #| Final Summary                                                                    |
+    #+----------------------------------------------------------------------------------+
     Write-Host ""
     Write-Host "PSSync Complete"
     Write-Host "------------------------------"

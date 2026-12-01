@@ -1,20 +1,52 @@
-# +----------------------------------------------------------------------------+
-# | PSSync Tests                                                               |
-# +----------------------------------------------------------------------------+
-# | Purpose:                                                                   |
-# | Provides automated tests for the PSSync PowerShell module.                 |
-# |                                                                            |
-# | Responsibilities:                                                          |
-# | - Verify core synchronization behavior.                                    |
-# | - Verify Mirror and WhatIf behavior.                                       |
-# | - Verify validation and conflict handling.                                 |
-# | - Verify SHA-256 transfer verification and the hashing self-test.          |
-# +----------------------------------------------------------------------------+
+#+----------------------------------------------------------------------------------+
+#| PSSync.Tests.ps1 - Pester Tests For The PSSync Module                            |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Automated tests for PSSync.psm1. Each test builds its own source and destination |
+#| folders in the temp directory, runs PSSync, and checks the result.               |
+#|                                                                                  |
+#| What It Covers:                                                                  |
+#| - Copying, updating and leaving files alone.                                     |
+#| - Mirror deletion of files and directories.                                      |
+#| - -WhatIf reporting without changes.                                             |
+#| - Validation and file/directory conflicts.                                       |
+#| - SHA-256 verification and the self-test.                                        |
+#| - Timestamp preservation.                                                        |
+#| - Exclusions and -DeleteExcluded.                                                |
+#| - Updating hidden destination files.                                             |
+#|                                                                                  |
+#| Requirements:                                                                    |
+#| - Windows PowerShell 5.1 with Pester 3.4.0 (the tests use the Should Be syntax). |
+#| - Run: Invoke-Pester .\Tests\PSSync.Tests.ps1                                    |
+#|                                                                                  |
+#| Restrictions:                                                                    |
+#| - Some tests (timestamps, hidden files, SHA256Cng) only prove their point on     |
+#|   Windows.                                                                       |
+#+----------------------------------------------------------------------------------+
 
 $ModulePath = Join-Path -Path $PSScriptRoot -ChildPath "..\PSSync.psm1"
 
 Import-Module $ModulePath -Force
 
+#+----------------------------------------------------------------------------------+
+#| New-PSSyncTestRoot - Creates A Temporary Test Folder                             |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Creates an empty, uniquely named folder in the temp directory for one test.      |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| None.                                                                            |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| Returns the full path of the new folder.                                         |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Creates one folder under the user's temp directory.                            |
+#|                                                                                  |
+#| Usage:                                                                           |
+#| Called at the start of each test; paired with Remove-PSSyncTestRoot in a finally |
+#|     block.                                                                       |
+#+----------------------------------------------------------------------------------+
 function New-PSSyncTestRoot
 {
     $TestRoot = Join-Path -Path ([System.IO.Path]::GetTempPath()) `
@@ -25,6 +57,25 @@ function New-PSSyncTestRoot
     return $TestRoot
 }
 
+#+----------------------------------------------------------------------------------+
+#| Remove-PSSyncTestRoot - Deletes A Temporary Test Folder                          |
+#+----------------------------------------------------------------------------------+
+#| Purpose:                                                                         |
+#| Deletes a test folder created by New-PSSyncTestRoot, with everything in it.      |
+#|                                                                                  |
+#| Inputs:                                                                          |
+#| TestRoot As String                                                               |
+#| - The folder to delete.                                                          |
+#|                                                                                  |
+#| Outputs:                                                                         |
+#| None.                                                                            |
+#|                                                                                  |
+#| State Changes:                                                                   |
+#| - Deletes the folder and its contents if it exists.                              |
+#|                                                                                  |
+#| Limitations:                                                                     |
+#| - Deletes whatever path it is given; only pass paths from New-PSSyncTestRoot.    |
+#+----------------------------------------------------------------------------------+
 function Remove-PSSyncTestRoot
 {
     param(

@@ -373,3 +373,8 @@ FodyWeavers.xsd
 # PSSync backup: personal settings, encrypted credentials, and local logs
 Backup/Config/
 Backup/Logs/
+
+# The Visual Studio "Backup*/" rule above would also hide the backup scripts
+# that are part of this project; keep them tracked.
+!/Backup/
+!/Gallery/PSSync/Backup/
